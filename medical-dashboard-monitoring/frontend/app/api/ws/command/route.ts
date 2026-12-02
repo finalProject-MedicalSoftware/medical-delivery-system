@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { simrsUrl } from '../../../lib/ws-config.server';
 import { relayRegistered, rosterSnapshot, sendDownlink } from '../../../lib/ws-relay';
+import { validBffMutation } from '../../../lib/bff-csrf';
 
 // Mirror DOWNLINK_CODES (medical-ws/src/ws/router.js).
 const DOWNLINK_CODES = new Set([
@@ -44,9 +45,10 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const profile = await currentUser(req);
   if (!profile) return unauthorized();
-  if (!['ADMIN', 'FARMASI', 'OPERATOR'].includes(profile.role.toUpperCase())) {
+  if (profile.role.toUpperCase() !== 'OPERATOR') {
     return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 });
   }
+  if (!validBffMutation(req)) return NextResponse.json({ error: 'CSRF_ORIGIN_INVALID' }, { status: 403 });
   const body = await req.json().catch(() => ({}));
   const code: string = typeof body?.code === 'string' ? body.code : '';
   const data = (body?.data && typeof body.data === 'object' && !Array.isArray(body.data)) ? body.data : {};
@@ -74,10 +76,6 @@ export async function POST(req: NextRequest) {
   }
   if (!rosterSnapshot().some(robot => robot.robot_id === data.robot_id)) {
     return NextResponse.json({ error: 'ROBOT_OFFLINE', outcome: 'UNKNOWN' }, { status: 409 });
-  }
-  // Kontrak: map_id MAP_SELECTED selalu integer (kontrak robot-ws-tifa §5).
-  if (code === 'MAP_SELECTED' && !Number.isInteger(data.map_id)) {
-    return NextResponse.json({ error: 'MAP_ID_MUST_BE_INTEGER' }, { status: 400 });
   }
   if (!sendDownlink({ code, data })) {
     return NextResponse.json({ error: 'RELAY_NOT_CONNECTED' }, { status: 503 });

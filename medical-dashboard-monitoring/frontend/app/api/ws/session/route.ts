@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSession, updateSession } from '../../../lib/ws-session';
 import { normalizeBaseUrl, simrsUrl, wsAuthToken, wsBackendPath, wsBackendUrl } from '../../../lib/ws-config.server';
 import { relayUiId, resetRelay, ensureRelay } from '../../../lib/ws-relay';
+import { validBffMutation } from '../../../lib/bff-csrf';
 
 type Profile = { username: string; role: string };
 
@@ -25,7 +26,7 @@ function unauthorized() {
 }
 
 function forbidden() {
-  return NextResponse.json({ error: 'ADMIN_REQUIRED' }, { status: 403 });
+  return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 });
 }
 
 function validHttp(s: string) { try { const u = new URL(s); return u.protocol === 'http:' || u.protocol === 'https:'; } catch { return false; } }
@@ -60,7 +61,17 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = await currentUser(req);
   if (!user) return unauthorized();
-  if (user.role.toUpperCase() !== 'ADMIN') return forbidden();
+  if (!['OPERATOR', 'FARMASI'].includes(user.role.toUpperCase())) return forbidden();
+  if (!validBffMutation(req)) return NextResponse.json({ error: 'CSRF_ORIGIN_INVALID' }, { status: 403 });
+  try {
+    const proof = await fetch(`${simrsUrl()}/api/v1/auth/consume-step-up`, {
+      method: 'POST',
+      headers: { cookie: req.headers.get('cookie') || '', 'x-xsrf-token': req.headers.get('x-xsrf-token') || '',
+        'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'WS_SESSION' }), cache: 'no-store',
+    });
+    if (!proof.ok) return NextResponse.json({ error: 'REAUTH_REQUIRED' }, { status: 403 });
+  } catch { return NextResponse.json({ error: 'BACKEND_UNAVAILABLE' }, { status: 502 }); }
   const body = await req.json().catch(() => ({}));
   const action: string = body?.action;
 

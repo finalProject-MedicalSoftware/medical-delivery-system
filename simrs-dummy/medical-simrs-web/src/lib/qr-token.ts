@@ -13,12 +13,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 const DEFAULT_TTL_SECONDS = 60 * 60 * 24 * 30;
 
 function secret(): string {
-  return (
-    process.env.QR_SIGNING_SECRET?.trim() ||
-    process.env.AUTH_SECRET?.trim() ||
-    process.env.NEXTAUTH_SECRET?.trim() ||
-    "simrs_dummy_local_secret_key_development_only_2026"
-  );
+  const configured = process.env.QR_SIGNING_SECRET?.trim();
+  if (!configured || Buffer.byteLength(configured, "utf8") < 32) {
+    throw new Error("QR_SIGNING_SECRET must be configured with at least 32 bytes");
+  }
+  return configured;
 }
 
 function sign(mrn: string, exp: number): string {

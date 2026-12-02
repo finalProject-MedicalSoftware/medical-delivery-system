@@ -45,3 +45,19 @@ target/
 .ustht/
 opencode.json
 task_plan.md
+
+# Local frontend test reports and evidence
+/medical-dashboard-monitoring/frontend/test-results/
+
+# Local analysis, implementation reports, and working prompts
+/docs/analisis/
+/docs/implementasi/
+/analisis/
+/implementasi/
+/PROMPT/
+/prompt/
+
+# Local references and reverse-engineering material
+/ref/
+/reverse-engineering/
+/ini-ss-tifa/

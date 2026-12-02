@@ -1,5 +1,10 @@
 require('dotenv').config();
 
+function positiveInt(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
 module.exports = {
   WS_PORT: parseInt(process.env.WS_PORT || '8081', 10),
   WS_PATH: process.env.WS_PATH || '/ws/v1/deliveries',
@@ -10,6 +15,13 @@ module.exports = {
   INTERNAL_PUBLISH_SECRET: process.env.INTERNAL_PUBLISH_SECRET || '',
   REGISTRY_BACKEND_URL: process.env.REGISTRY_BACKEND_URL || '',
   INTERNAL_PUBLISH_MAX_BYTES: parseInt(process.env.INTERNAL_PUBLISH_MAX_BYTES || '65536', 10),
+  WS_MAX_PAYLOAD_BYTES: positiveInt('WS_MAX_PAYLOAD_BYTES', 16777216),
+  WS_MAX_BUFFERED_BYTES: positiveInt('WS_MAX_BUFFERED_BYTES', 33554432),
+  WS_RATE_HANDSHAKE_PER_MIN: positiveInt('WS_RATE_HANDSHAKE_PER_MIN', 12),
+  WS_RATE_TELEMETRY_PER_SEC: positiveInt('WS_RATE_TELEMETRY_PER_SEC', 200),
+  WS_RATE_COMMAND_PER_SEC: positiveInt('WS_RATE_COMMAND_PER_SEC', 30),
+  WS_RATE_STOP_PER_SEC: positiveInt('WS_RATE_STOP_PER_SEC', 30),
+  WS_RATE_INVALID_PER_SEC: positiveInt('WS_RATE_INVALID_PER_SEC', 20),
   // Fase bridge HTTP: tanpa broker Kafka. Set true setelah broker hidup.
   KAFKA_ENABLED: process.env.KAFKA_ENABLED === 'true',
   KAFKA_BROKERS: (process.env.KAFKA_BROKERS || 'localhost:9092').split(','),

@@ -68,9 +68,9 @@ const NAV_SECTIONS: NavSection[] = [
       },
       {
         href: "/pengantaran",
-        label: "Pengantaran",
+        label: "Riwayat Pengantaran",
         icon: Truck,
-        permissions: ["delivery:read", "delivery:create"],
+        permissions: ["delivery:read"],
       },
     ],
   },

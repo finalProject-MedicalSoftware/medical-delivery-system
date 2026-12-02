@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { checkMonitoringToken } from "@/lib/monitoring";
 import type { Prisma } from "@prisma/client";
+import { ACTIVE_DELIVERY_STATUSES } from "@/lib/delivery-status";
 
 /** Read-only, paginated patient directory for mission planning. */
 export async function GET(req: NextRequest) {
@@ -10,11 +11,17 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const query = (searchParams.get("query") ?? "").trim().slice(0, 100);
   const cursor = (searchParams.get("cursor") ?? "").trim();
-  const infectiousOnly = searchParams.get("infectiousOnly") === "true";
   const limit = Math.max(1, Math.min(Number(searchParams.get("limit") ?? 50) || 50, 100));
   const { default: prisma } = await import("@/lib/prisma");
   const where: Prisma.PatientWhereInput = {
-    ...(infectiousOnly ? { isInfectious: true } : {}),
+    isInfectious: true,
+    dischargedAt: null,
+    roomCode: { not: null },
+    bedId: { not: null },
+    prescriptions: { some: { deliveryRequests: { some: {
+      status: { in: ACTIVE_DELIVERY_STATUSES },
+      prescriptionItem: { verificationStatus: "APPROVED" },
+    } } } },
     ...(query ? { OR: [
       { fullName: { contains: query, mode: "insensitive" } },
       { mrn: { contains: query, mode: "insensitive" } },
@@ -42,7 +49,19 @@ export async function GET(req: NextRequest) {
     prisma.patient.count({ where }),
   ]);
   const hasMore = rows.length > limit;
-  const patients = rows.slice(0, limit).map((patient) => ({
+  const page = rows.slice(0, limit);
+  const requests = page.length ? await prisma.deliveryRequest.findMany({
+    where: { prescription: { patientId: { in: page.map((patient) => patient.id) } },
+      status: { in: ACTIVE_DELIVERY_STATUSES },
+      prescriptionItem: { verificationStatus: "APPROVED" } },
+    select: { requestCode: true, prescription: { select: { patientId: true } } },
+  }) : [];
+  const requestsByPatient = new Map<string, string[]>();
+  for (const item of requests) {
+    const key = item.prescription.patientId;
+    requestsByPatient.set(key, [...(requestsByPatient.get(key) ?? []), item.requestCode]);
+  }
+  const patients = page.map((patient) => ({
     id: patient.id,
     mrn: patient.mrn,
     fullName: patient.fullName,
@@ -53,6 +72,7 @@ export async function GET(req: NextRequest) {
     isInfectious: patient.isInfectious,
     active: patient.dischargedAt === null && Boolean(patient.roomCode && patient.bedId),
     placementUpdatedAt: patient.updatedAt.toISOString(),
+    activeRequestCodes: requestsByPatient.get(patient.id) ?? [],
   }));
 
   return Response.json({

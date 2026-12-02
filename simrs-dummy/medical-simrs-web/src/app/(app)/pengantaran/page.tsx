@@ -1,7 +1,6 @@
 import prisma from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
 import Link from "next/link";
-import { Truck, Plus, Info } from "lucide-react";
+import { Truck, Info } from "lucide-react";
 import { DeliveryStatus } from "@prisma/client";
 import { DELIVERY_STATUS_LABELS as STATUS_LABELS } from "@/lib/delivery-status";
 import {
@@ -9,7 +8,6 @@ import {
   EmptyState,
   StatusBadge,
   CodeLink,
-  btnPrimary,
   tableWrapCls,
   theadCls,
   rowCls,
@@ -28,7 +26,6 @@ export default async function PengantaranPage({
   searchParams: Promise<{ filter?: string; page?: string }>;
 }) {
   const { filter, page: pageRaw } = await searchParams;
-  const user = await getCurrentUser();
   const page = Math.max(1, parseInt(pageRaw ?? "1") || 1);
 
   const validStatuses = Object.keys(STATUS_LABELS) as DeliveryStatus[];
@@ -59,25 +56,13 @@ export default async function PengantaranPage({
   ]);
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  const canCreate =
-    user?.roles.includes("SYSTEM_ADMIN") ||
-    user?.permissions.includes("delivery:create");
-
   return (
     <div className="space-y-5">
       <PageHeader
         icon={Truck}
         iconCls="text-teal-700"
-        title="Permintaan Pengantaran"
-        subtitle="Status MOCK adalah simulasi - bukan pergerakan robot nyata"
-        action={
-          canCreate ? (
-            <Link href="/pengantaran/baru" id="btn-ajukan-pengantaran" className={btnPrimary}>
-              <Plus className="h-4 w-4" />
-              Ajukan Pengantaran
-            </Link>
-          ) : undefined
-        }
+        title="Riwayat Pengantaran"
+        subtitle="Status pengantaran dari NEVO; persetujuan obat tetap tercatat pada resep."
       />
 
       <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">

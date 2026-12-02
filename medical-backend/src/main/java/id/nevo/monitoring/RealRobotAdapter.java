@@ -93,7 +93,9 @@ public class RealRobotAdapter implements RobotAdapter {
         String reason = validate(command, params);
         if (!reason.isEmpty()) {
             reject(commandId, robotId, reason);
-            return;
+            // JdbcTemplate writes the rejection before this exception reaches MissionApi.
+            // A locally rejected command must never be reported as HTTP 202.
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, reason);
         }
 
         try {

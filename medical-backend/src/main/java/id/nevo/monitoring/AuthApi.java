@@ -26,11 +26,14 @@ public class AuthApi {
     private final SecurityContextRepository contextRepository = new HttpSessionSecurityContextRepository();
     private final JdbcTemplate jdbc;
     private final PasswordEncoder encoder;
+    private final ReauthenticationService reauthentication;
 
-    public AuthApi(AuthenticationManager authenticationManager, JdbcTemplate jdbc, PasswordEncoder encoder) {
+    public AuthApi(AuthenticationManager authenticationManager, JdbcTemplate jdbc, PasswordEncoder encoder,
+                   ReauthenticationService reauthentication) {
         this.authenticationManager = authenticationManager;
         this.jdbc = jdbc;
         this.encoder = encoder;
+        this.reauthentication = reauthentication;
     }
 
     @PostMapping("/login")
@@ -43,6 +46,10 @@ public class AuthApi {
             context.setAuthentication(authentication);
             SecurityContextHolder.setContext(context);
             contextRepository.saveContext(context, httpRequest, httpResponse);
+            Long sessionVersion = jdbc.queryForObject(
+                    "SELECT session_version FROM m_user WHERE username=? AND active", Long.class,
+                    authentication.getName());
+            httpRequest.getSession(true).setAttribute(SessionAuthorityFilter.SESSION_VERSION_KEY, sessionVersion);
             return ResponseEntity.ok(profile(authentication));
         } catch (RuntimeException ex) {
             SecurityContextHolder.clearContext();
@@ -71,7 +78,8 @@ public class AuthApi {
     }
 
     @PostMapping("/change-password")
-    public ResponseEntity<?> changePassword(@RequestBody ChangePasswordRequest request, Authentication authentication) {
+    public ResponseEntity<?> changePassword(@RequestBody ChangePasswordRequest request, Authentication authentication,
+                                            HttpServletRequest httpRequest) {
         if (authentication == null || !authentication.isAuthenticated()) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Belum login"));
         }
@@ -88,11 +96,29 @@ public class AuthApi {
         if (request.oldPassword() == null || !encoder.matches(request.oldPassword(), hash)) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Password lama salah"));
         }
-        jdbc.update("UPDATE m_user SET password_hash=?, updated_at=now() WHERE username=?",
+        jdbc.update("UPDATE m_user SET password_hash=?, session_version=session_version+1, updated_at=now() WHERE username=?",
                 encoder.encode(request.newPassword()), authentication.getName());
         jdbc.update("INSERT INTO h_mapping_audit(actor,operation,mapping_id) VALUES (?,?,?)",
                 authentication.getName(), "USER_CHANGE_PASSWORD", null);
+        if (httpRequest.getSession(false) != null) httpRequest.getSession(false).invalidate();
+        SecurityContextHolder.clearContext();
         return ResponseEntity.ok(Map.of("success", true));
+    }
+
+    @PostMapping("/reauth")
+    public Map<String, Boolean> reauthenticate(@RequestBody ReauthRequest body, Authentication authentication,
+                                               HttpServletRequest request) {
+        if (body == null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST);
+        reauthentication.prove(request, authentication, body.action(), body.password());
+        return Map.of("verified", true);
+    }
+
+    @PostMapping("/consume-step-up")
+    public Map<String, Boolean> consumeStepUp(@RequestBody StepUpAction body, Authentication authentication,
+                                             HttpServletRequest request) {
+        if (body == null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST);
+        reauthentication.consume(request, authentication, body.action());
+        return Map.of("verified", true);
     }
 
     private Map<String, String> profile(Authentication authentication) {
@@ -105,4 +131,6 @@ public class AuthApi {
     public record LoginRequest(String username, String password) {}
 
     public record ChangePasswordRequest(String oldPassword, String newPassword) {}
+    public record ReauthRequest(String action, String password) {}
+    public record StepUpAction(String action) {}
 }

@@ -1,27 +1,26 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, QrCode } from "lucide-react";
-import QRCode from "qrcode";
+import { ArrowLeft, Barcode } from "lucide-react";
 import prisma from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { btnPrimary, cardCls, labelCls } from "@/components/ui";
 import PrintButton from "@/components/PrintButton";
-import { patientQrUrl } from "@/lib/wristband";
 import { mrnCode128DataUrl } from "@/lib/wristband-code128";
+import { patientQrUrl } from "@/lib/wristband";
+import QRCode from "qrcode";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Halaman cetak gelang QR pasien rawat inap.
+ * Halaman cetak gelang identitas pasien rawat inap.
  *
  * Band memakai satuan mm mengikuti ukuran gelang identitas dewasa yang
  * lazim: panjang 270 mm, tebal 25 mm. Muka cetak (data pasien, barcode,
  * QR) dibuat 133 mm, mendekati area cetak gelang asli 100 sampai 136 mm.
  * Sisa panjang band biarkan polos seperti material gelang asli.
  *
- * QR berisi URL /scan/{mrn}; setelah dipindai, data pasien dan status
- * serah-terima diambil dari server oleh petugas yang sudah login.
- * QR tidak menyimpan rekam medis.
+ * QR bertanda tangan di sini hanya untuk alur scan manusia SIMRS.
+ * Verifikasi bedside HMI memerlukan kontrak mission/stop/tray tersendiri.
  */
 export default async function GelangPage({
   params,
@@ -63,17 +62,29 @@ export default async function GelangPage({
   const genderLabel = patient.gender === "L" ? "Laki-laki" : "Perempuan";
   const identitasRingkas = `${birth.toLocaleDateString("id-ID")} · ${umur} th · ${genderLabel} · ${patient.roomCode ?? "-"} / Bed ${patient.bed?.bedNumber}`;
 
-  const qrDataUrl = isActiveInpatient
-    ? await QRCode.toDataURL(patientQrUrl(patient.mrn), {
-        errorCorrectionLevel: "M",
-        margin: 1,
-        width: 240,
-      })
-    : null;
-
   const code128DataUrl = isActiveInpatient
     ? mrnCode128DataUrl(patient.mrn)
     : null;
+  let simrsQrDataUrl: string | null = null;
+  const qrBaseUrl = process.env.QR_BASE_URL?.trim();
+  let allowedQrOrigin = false;
+  try {
+    if (!qrBaseUrl) throw new Error("QR origin unavailable");
+    const origin = new URL(qrBaseUrl);
+    allowedQrOrigin = !origin.username && !origin.password && !origin.search && !origin.hash &&
+      origin.pathname === "/" && (origin.protocol === "https:" ||
+      (process.env.NODE_ENV !== "production" && origin.protocol === "http:" &&
+       ["localhost", "127.0.0.1"].includes(origin.hostname)));
+  } catch { /* Missing or invalid QR_BASE_URL: omit QR. */ }
+  if (isActiveInpatient && allowedQrOrigin) {
+    try {
+      simrsQrDataUrl = await QRCode.toDataURL(patientQrUrl(patient.mrn, qrBaseUrl), {
+        errorCorrectionLevel: "M", margin: 0, width: 180,
+      });
+    } catch {
+      // Missing signing secret or invalid URL: do not print an unsigned QR.
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -88,8 +99,8 @@ export default async function GelangPage({
         </Link>
         <div className="flex-1">
           <h1 className="flex items-center gap-2 text-xl font-bold text-slate-900">
-            <QrCode className="h-5 w-5 text-teal-700" />
-            Gelang QR Pasien
+            <Barcode className="h-5 w-5 text-teal-700" />
+            Gelang Identitas Pasien
           </h1>
           <p className="font-mono text-xs text-slate-500">{patient.mrn}</p>
         </div>
@@ -166,13 +177,13 @@ export default async function GelangPage({
                   )}
                 </div>
 
-                {/* QR alur demo: pindai HP ke halaman serah-terima */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={qrDataUrl ?? ""}
-                  alt={`QR serah-terima untuk MRN ${patient.mrn}`}
-                  className="h-[20mm] w-[20mm] shrink-0"
-                />
+                {simrsQrDataUrl ? (
+                  <div className="flex shrink-0 flex-col items-center">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={simrsQrDataUrl} alt="QR scan SIMRS" className="h-[20mm] w-[20mm] object-contain" />
+                    <span className="text-[1.3mm] text-slate-500">Scan SIMRS</span>
+                  </div>
+                ) : <span className="text-[1.7mm] text-slate-500">QR SIMRS tidak tersedia</span>}
               </div>
 
               {/* Sisa panjang band: material kosong seperti gelang asli */}
@@ -182,9 +193,9 @@ export default async function GelangPage({
 
           <p className={`text-center ${labelCls}`}>
             Band 270 x 25 mm (muka cetak 133 mm). Pratinjau diperkecil 40% di
-            layar; hasil cetak ukuran asli dengan kertas A4 landscape. QR
-            dipakai pindai HP, barcode Code 128 dipakai scanner genggam di
-            gelang asli.
+            layar; hasil cetak ukuran asli dengan kertas A4 landscape. Barcode
+            Code 128 memuat MRN. QR bertanda tangan hanya untuk scan SIMRS;
+            verifikasi HMI terhadap misi/bed/tray belum aktif.
           </p>
 
           <div className="gelang-chrome flex items-center justify-center gap-3">

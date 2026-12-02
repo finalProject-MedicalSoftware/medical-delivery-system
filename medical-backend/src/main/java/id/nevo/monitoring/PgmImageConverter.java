@@ -30,7 +30,7 @@ public class PgmImageConverter {
         int height = Integer.parseInt(Objects.requireNonNull(readNextToken(in), "Missing PGM height"));
         int maxVal = Integer.parseInt(Objects.requireNonNull(readNextToken(in), "Missing PGM maxVal"));
 
-        if (width <= 0 || height <= 0 || width > 10000 || height > 10000) {
+        if (width <= 0 || height <= 0 || width > 10000 || height > 10000 || (long) width * height > 16_000_000L) {
             throw new IllegalArgumentException("Invalid PGM dimensions: " + width + "x" + height);
         }
         if (maxVal <= 0 || maxVal > 255) {

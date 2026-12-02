@@ -16,6 +16,7 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
 
 @Configuration
 public class SecurityConfiguration {
@@ -47,31 +48,43 @@ public class SecurityConfiguration {
     }
 
     @Bean
-    SecurityFilterChain security(HttpSecurity http) throws Exception {
+    SecurityFilterChain security(HttpSecurity http, JdbcTemplate jdbc) throws Exception {
         return http.csrf(csrf -> csrf
                         .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
-                        .ignoringRequestMatchers("/webhooks/simrs/**", "/actuator/health"))
+                        .ignoringRequestMatchers("/webhooks/simrs/**", "/actuator/health", "/internal/robot-command-events", "/api/v1/hmi/device/**"))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/error").permitAll()
                         .requestMatchers(HttpMethod.GET, "/internal/robots/*/eligibility").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/internal/robot-command-events").permitAll()
                         .requestMatchers("/api/v1/auth/**").permitAll()
                         .requestMatchers("/webhooks/simrs/**").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/maps/*/activate").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/mappings/*/activate").hasRole("ADMIN")
-                        // Registrasi robot node = ADMIN saja (kontrak robot-command.md §7);
-                        // exact path — POST /robots/{id}/commands tetap pada catch-all.
-                        .requestMatchers(HttpMethod.POST, "/api/v1/robots").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.PUT, "/api/v1/robots/*").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/robots/*/disable", "/api/v1/robots/*/archive").hasRole("ADMIN")
-                        .requestMatchers("/api/v1/users/**").hasRole("ADMIN")
-                        // Admin SIMRS: config + mission reassign
-                        .requestMatchers("/api/v1/simrs/admin/**").hasRole("ADMIN")
-                        .requestMatchers("/api/v1/**").hasAnyRole("ADMIN", "FARMASI", "OPERATOR")
+                        .requestMatchers("/api/v1/hmi/admin/**").hasRole("OPERATOR")
+                        // Device routes are registered only when the feature is enabled. Each
+                        // clinical method performs signed-session authentication itself.
+                        .requestMatchers("/api/v1/hmi/device/**").permitAll()
+                        .requestMatchers("/api/v1/users", "/api/v1/users/**", "/api/v1/activity-log").hasAnyRole("OPERATOR", "FARMASI")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/missions", "/api/v1/missions/manifest", "/api/v1/missions/*/cancel", "/api/v1/missions/schedules").hasRole("FARMASI")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/missions/schedules/*").hasRole("FARMASI")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/missions/schedules/*/cancel").hasRole("FARMASI")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/simrs/admin/mission/reassign", "/api/v1/simrs/admin/mission/reassign-batch").hasRole("FARMASI")
+                        // Clinical status is written by the simulator outbox, never by a browser user.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/integrations/simrs/delivery-status").denyAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/robots/*/commands").hasRole("OPERATOR")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/robots/registry", "/api/v1/robots/*").hasRole("OPERATOR")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/robots").hasRole("OPERATOR")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/robots/*").hasRole("OPERATOR")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/robots/*/disable", "/api/v1/robots/*/archive").hasRole("OPERATOR")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/maps/import", "/api/v1/maps/*/activate", "/api/v1/maps/*/waypoints").hasRole("OPERATOR")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/maps/*/waypoints/*").hasRole("OPERATOR")
+                        .requestMatchers(HttpMethod.PATCH, "/api/v1/maps/*/waypoints/*/toggle").hasRole("OPERATOR")
+                        .requestMatchers(HttpMethod.DELETE, "/api/v1/maps/*/waypoints/*").hasRole("OPERATOR")
+                        .requestMatchers("/api/v1/**").hasAnyRole("OPERATOR", "FARMASI")
                         .requestMatchers("/ws/**").authenticated()
                         .anyRequest().denyAll())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
                 .httpBasic(httpBasic -> httpBasic.disable())
+                .addFilterAfter(new SessionAuthorityFilter(jdbc), SecurityContextHolderFilter.class)
                 .build();
     }
 }

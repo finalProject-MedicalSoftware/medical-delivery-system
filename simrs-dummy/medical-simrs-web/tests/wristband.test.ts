@@ -9,6 +9,7 @@ import { signScanToken, verifyScanToken } from "@/lib/qr-token";
 
 /** Bentuk token: `t=<exp>.<base64url HMAC-SHA256(mrn:exp)>` (tanpa anchor, agar bisa disisipkan). */
 const TOKEN_SRC = String.raw`t=\d+\.[A-Za-z0-9_-]+`;
+const TEST_QR_SECRET = "isolated-test-only-qr-signing-secret-32-bytes";
 
 describe("URL QR gelang pasien", () => {
   afterEach(() => {
@@ -27,7 +28,7 @@ describe("URL QR gelang pasien", () => {
   });
 
   it("menambahkan token tanda tangan pada path scan", () => {
-    process.env.QR_SIGNING_SECRET = "rahasia-uji";
+    process.env.QR_SIGNING_SECRET = TEST_QR_SECRET;
     const token = signScanToken("SYN-MRN-001");
     expect(patientScanPath("SYN-MRN-001", token)).toMatch(
       /^\/scan\/SYN-MRN-001\?t=\d+\.[A-Za-z0-9_-]+$/,
@@ -59,6 +60,7 @@ describe("URL QR gelang pasien", () => {
   });
 
   it("menyusun URL QR lengkap dan membuang slash ganda di akhir base", () => {
+    process.env.QR_SIGNING_SECRET = TEST_QR_SECRET;
     expect(patientQrUrl("SYN-MRN-001", "https://simrs.rs.example/")).toMatch(
       new RegExp(
         `^https://simrs\\.rs\\.example/scan/SYN-MRN-001\\?${TOKEN_SRC}$`,
@@ -79,21 +81,21 @@ describe("Token tanda tangan QR", () => {
   });
 
   it("menerima token yang baru ditandatangani", () => {
-    process.env.QR_SIGNING_SECRET = "rahasia-uji";
+    process.env.QR_SIGNING_SECRET = TEST_QR_SECRET;
     expect(verifyScanToken("SYN-MRN-001", signScanToken("SYN-MRN-001", 60))).toBe(
       true,
     );
   });
 
   it("menolak token kedaluwarsa", () => {
-    process.env.QR_SIGNING_SECRET = "rahasia-uji";
+    process.env.QR_SIGNING_SECRET = TEST_QR_SECRET;
     expect(verifyScanToken("SYN-MRN-001", signScanToken("SYN-MRN-001", -1))).toBe(
       false,
     );
   });
 
   it("menolak MRN lain, tanda tangan diubah, dan token kosong", () => {
-    process.env.QR_SIGNING_SECRET = "rahasia-uji";
+    process.env.QR_SIGNING_SECRET = TEST_QR_SECRET;
     const token = signScanToken("SYN-MRN-001", 60);
     const [exp, sig] = token.split(".");
     const tampered = (sig[0] === "a" ? "b" : "a") + sig.slice(1);
@@ -104,6 +106,14 @@ describe("Token tanda tangan QR", () => {
     expect(verifyScanToken("SYN-MRN-001", "bukan-token")).toBe(false);
     expect(verifyScanToken("SYN-MRN-001", "")).toBe(false);
     expect(verifyScanToken("SYN-MRN-001", undefined)).toBe(false);
+  });
+
+  it("gagal tertutup tanpa signer atau dengan signer lemah", () => {
+    delete process.env.QR_SIGNING_SECRET;
+    expect(() => signScanToken("SYN-MRN-001")).toThrow(/QR_SIGNING_SECRET/);
+    process.env.QR_SIGNING_SECRET = "short";
+    expect(() => signScanToken("SYN-MRN-001")).toThrow(/QR_SIGNING_SECRET/);
+    expect(() => verifyScanToken("SYN-MRN-001", "9999999999.anything")).toThrow(/QR_SIGNING_SECRET/);
   });
 });
 

@@ -7,12 +7,13 @@ import java.net.URI;
 @ConfigurationProperties(prefix = "nevo.simrs")
 public class SimrsProperties {
     private boolean enabled;
-    private String baseUrl = "";
+    private volatile String baseUrl = "";
     private String monitoringToken = "";
     private String webhookToken = ""; // Token untuk menerima webhook dari SIMRS (header x-simrs-token).
     private boolean writeEnabled;
     private int pollIntervalSeconds = 30; // Dipakai iterator/test lama; scheduler membaca pollIntervalMillis.
     private int pollIntervalMillis = 30000;
+    private int staleTtlSeconds; // 0 derives TTL from twice the configured polling interval.
     private int writeMaxAttempts = 5; // Kontrak §1.1: maks 5 kali (percobaan 1 + 4 retry).
     private int connectTimeoutMs = 5000;
     private int readTimeoutMs = 10000;
@@ -57,6 +58,8 @@ public class SimrsProperties {
     public void setPollIntervalSeconds(int value) { this.pollIntervalSeconds = value; }
     public int getPollIntervalMillis() { return pollIntervalMillis; }
     public void setPollIntervalMillis(int value) { this.pollIntervalMillis = value; }
+    public int getStaleTtlSeconds() { return staleTtlSeconds; }
+    public void setStaleTtlSeconds(int value) { this.staleTtlSeconds = value; }
     public int getWriteMaxAttempts() { return writeMaxAttempts; }
     public void setWriteMaxAttempts(int value) { this.writeMaxAttempts = value; }
     public int getConnectTimeoutMs() { return connectTimeoutMs; }

@@ -14,6 +14,7 @@ class SessionManager {
     this.sessions = new Map(); // socket -> { authedAt, channels:Set, isAlive, identity }
     this.robots = new Map(); // robotId -> socket
     this.uis = new Map(); // uiId -> socket
+    this.nextRobotEpoch = 0; // gateway receive order, not a robot-generated sequence
   }
 
   attach(socket, meta = {}) {
@@ -41,6 +42,8 @@ class SessionManager {
       this.detach(old); // ghost session
     }
     s.identity = { type: 'ROBOT', id: robotId, authenticated: false };
+    s.sessionEpoch = ++this.nextRobotEpoch;
+    s.gatewayReceiveSequence = 0;
     this.robots.set(robotId, socket);
     return { success: true };
   }

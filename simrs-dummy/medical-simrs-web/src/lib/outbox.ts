@@ -78,6 +78,8 @@ export interface OutboxInput {
   // Khusus DELIVERY_ARRIVED / HANDOVER_CONFIRMED (kontrak §2.3).
   compartmentNo?: number | null;
   patientMrn?: string | null;
+  bedId?: string | null;
+  roomCode?: string | null;
 }
 
 /**
@@ -95,6 +97,8 @@ export async function enqueueOutbox(
     type === "HANDOVER_CONFIRMED"
       ? {
           patientMrn: input.patientMrn ?? null,
+          bedId: input.bedId ?? null,
+          roomCode: input.roomCode ?? null,
           ...(input.compartmentNo !== null && input.compartmentNo !== undefined
             ? { compartmentNo: input.compartmentNo }
             : {}),

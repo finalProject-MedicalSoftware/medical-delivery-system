@@ -44,14 +44,14 @@ export const PRESCRIPTION_STATUS_LABELS: Record<PrescriptionStatus, string> = {
 /**
  * Transisi status pengantaran yang sah di server (UI + endpoint monitoring
  * memakai bagian/derive dari tabel yang sama). Satu-satunya jalur ke
- * MOCK_HANDOVER_CONFIRMED adalah konfirmasi serah-terima manusia lewat
- * halaman /scan/[mrn]; monitoring/desktop TIDAK boleh melompat langsung.
+ * Edge MOCK_HANDOVER_CONFIRMED dipertahankan sebagai kontrak historis, tetapi
+ * tidak aktif melalui pengguna SIMRS maupun receiver NEVO tanpa bukti HMI sah.
  */
 export const DELIVERY_TRANSITIONS: Partial<Record<DeliveryStatus, DeliveryStatus[]>> = {
   DELIVERY_REQUESTED: ["PENDING_INTEGRATION", "CANCELLED"],
   PENDING_INTEGRATION: ["MOCK_IN_TRANSIT", "CANCELLED"],
   MOCK_IN_TRANSIT: ["MOCK_ARRIVED_AT_ROOM", "CANCELLED"],
-  // Serah-terima hanya dari scan QR, bukan tombol UI / lemparan monitoring.
+  // Edge historis; receiver mesin saat ini mengecualikannya dan aksi scan telah dihapus.
   MOCK_ARRIVED_AT_ROOM: ["MOCK_HANDOVER_CONFIRMED"],
 };
 

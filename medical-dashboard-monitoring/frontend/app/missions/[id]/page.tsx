@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { notFound, useParams } from 'next/navigation';
 import { useApp } from '../../components/AppShell';
 import { useLanguage } from '../../components/LanguageProvider';
 import { PageHeading } from '../../components/NevoUI';
@@ -12,28 +12,38 @@ import { ArrowLeft, Navigation, Ban, Clock, User, MapPin, KeyRound, Bot, Refresh
 export default function MissionDetailPage() {
   const params = useParams();
   const id = String(params.id);
-  const { request } = useApp();
+  const validId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  const { request, user } = useApp();
   const { dict, language } = useLanguage();
   const t = dict.missions;
   const locale = language === 'id' ? 'id-ID' : 'en-US';
 
   const [mission, setMission] = useState<any | null>(null);
+  const [manifest, setManifest] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
+    if (!validId) return;
     setLoading(true);
     setError(null);
     request(`missions/${id}`)
-      .then(setMission)
+      .then(async (item: any) => {
+        setMission(item);
+        setManifest(item.manifestId
+          ? await request(`manifests/${item.manifestId}`).catch(() => null)
+          : null);
+      })
       .catch((err) => setError(err instanceof Error ? err.message : String(err)))
       .finally(() => setLoading(false));
-  }, [id, request]);
+  }, [id, request, validId]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  if (!validId) notFound();
 
   const cancelMission = async () => {
     if (!window.confirm(t.cancelConfirm)) return;
@@ -55,7 +65,7 @@ export default function MissionDetailPage() {
   if (!mission) {
     return (
       <div className="space-y-4">
-        <Link href="/missions" className="btn-ghost text-xs inline-flex items-center gap-1.5">
+        <Link href="/monitoring" className="btn-ghost text-xs inline-flex items-center gap-1.5">
           <ArrowLeft size={14} /> {dict.common.back}
         </Link>
         <div className="glass-panel p-6 text-sm txt-main border border-base">
@@ -74,7 +84,7 @@ export default function MissionDetailPage() {
       {/* Header */}
       <div className="glass-panel p-6 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Link href="/missions" className="btn-ghost text-xs inline-flex items-center gap-1.5">
+          <Link href="/monitoring" className="btn-ghost text-xs inline-flex items-center gap-1.5">
             <ArrowLeft size={14} /> {dict.common.back}
           </Link>
           <div className="flex items-center gap-2">
@@ -108,6 +118,20 @@ export default function MissionDetailPage() {
           <Ban size={15} /> {error}
         </div>
       )}
+
+      <div className="glass-panel p-4 text-xs txt-main space-y-2" aria-label={language === 'id' ? 'Status pengantaran' : 'Delivery status'}>
+        <p>{language === 'id' ? 'Navigasi' : 'Navigation'}: <strong>{mission.navigationStatus || mission.status}</strong>{mission.simulated ? ' (SIMULATED)' : ''}</p>
+        <p>{language === 'id' ? 'Serah-terima obat' : 'Medication handoff'}: <strong>{mission.handoffStatus || 'UNKNOWN'}</strong></p>
+        <p>{language === 'id' ? 'Sinkronisasi SIMRS' : 'SIMRS synchronization'}: <strong>{mission.simrsSynchronizationStatus || 'UNKNOWN'}</strong></p>
+        {Array.isArray(mission.requestStatuses) && mission.requestStatuses.length > 0 &&
+          <div className="space-y-1" aria-label="Status setiap request SIMRS">{mission.requestStatuses.map((item: { requestCode: string; syncStatus: string; mockHandoffConfirmed: boolean }) =>
+            <p key={item.requestCode} className="font-mono">{item.requestCode} · {item.syncStatus} · {item.mockHandoffConfirmed ? 'MOCK_HANDOFF_RECORDED' : 'HANDOFF_NOT_RECORDED'}</p>)}</div>}
+        {manifest && <p>{language === 'id' ? 'Manifest' : 'Manifest'}: <strong>{manifest.status}</strong> ({Array.isArray(manifest.stops) ? manifest.stops.length : 0} stops)</p>}
+        {mission.schedule && <p>Jadwal awal: <strong>{new Date(mission.schedule.scheduled_at).toLocaleString(locale)}</strong> ({mission.schedule.timezone}) · {mission.schedule.state}</p>}
+        <p className="txt-sec">{language === 'id'
+          ? 'Kedatangan navigasi dan konfirmasi MOCK tidak membuktikan obat telah diterima secara fisik.'
+          : 'Navigation arrival and MOCK confirmation do not prove physical medication receipt.'}</p>
+      </div>
 
       {/* Info Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -212,7 +236,7 @@ export default function MissionDetailPage() {
       </div>
 
       {/* Actions */}
-      {isActive && (
+      {isActive && user?.role?.toUpperCase() === 'FARMASI' && (
         <div className="flex items-center gap-3">
           <button
             onClick={cancelMission}

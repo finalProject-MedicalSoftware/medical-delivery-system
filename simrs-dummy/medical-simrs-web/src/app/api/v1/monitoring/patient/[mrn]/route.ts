@@ -36,11 +36,14 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ mrn: string
     where: {
       prescription: { patientId: patient.id },
       status: { in: ACTIVE_DELIVERY_STATUSES },
+      prescriptionItem: { verificationStatus: "APPROVED" },
     },
     orderBy: { requestedAt: "desc" },
     include: {
       room: { select: { roomCode: true, name: true } },
       prescription: { select: { code: true } },
+      prescriptionItem: { select: { id: true, verificationStatus: true, quantity: true,
+        instructions: true, medicine: { select: { name: true, code: true, unit: true } } } },
     },
   });
 
@@ -73,6 +76,11 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ mrn: string
       roomCode: d.room.roomCode,
       roomName: d.room.name,
       prescriptionCode: d.prescription.code,
+      prescriptionItemId: d.prescriptionItem!.id,
+      verificationStatus: d.prescriptionItem!.verificationStatus,
+      medicineName: d.prescriptionItem!.medicine.name,
+      quantity: d.prescriptionItem!.quantity,
+      instructions: d.prescriptionItem!.instructions,
       requestedAt: d.requestedAt.toISOString(),
       updatedAt: d.updatedAt.toISOString(),
     })),

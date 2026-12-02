@@ -7,7 +7,7 @@ export function statusPillClass(status: string) {
     case 'QUEUED': return 'status-warning';
     case 'CREATED': case 'PENDING': case 'SUBMITTED': case 'BACKEND_ACCEPTED': case 'ROBOT_ACKNOWLEDGED':
       return 'status-warning';
-    case 'CANCELLED': case 'FAILED': return 'status-danger';
+    case 'CANCELLED': case 'FAILED': case 'UNKNOWN': return 'status-danger';
     default: return 'status-warning';
   }
 }
@@ -25,6 +25,7 @@ export function missionStatusLabel(status: string, dict: Dictionary) {
     case 'SUCCEEDED': return t.statusSucceeded;
     case 'CANCELLED': return t.statusCancelled;
     case 'FAILED': return t.statusFailed;
+    case 'UNKNOWN': return 'Ditahan — perlu rekonsiliasi';
     default: return status;
   }
 }

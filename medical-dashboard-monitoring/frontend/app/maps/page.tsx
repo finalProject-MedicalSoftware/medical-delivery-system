@@ -56,7 +56,7 @@ export default function MapsPage() {
   const { dict, language } = useLanguage();
   const t = dict.maps;
   const locale = language === 'id' ? 'id-ID' : 'en-US';
-  const isAdmin = (user?.role || '').toUpperCase() === 'ADMIN';
+  const isOperator = (user?.role || '').toUpperCase() === 'OPERATOR';
 
   const [tab, setTab] = useState<'VIEWER' | 'ROS_UPLOAD' | 'SIMRS_UPLOAD' | 'AUDIT'>('VIEWER');
 
@@ -198,10 +198,10 @@ export default function MapsPage() {
     }
   };
 
-  // Web Map Activation (Admin only)
+  // Web map activation is restricted to OPERATOR.
   const handleActivateMap = async (id: string) => {
-    if (!isAdmin) {
-      notify('error', t.adminOnly);
+    if (!isOperator) {
+      notify('error', t.operatorOnly);
       return;
     }
     if (!window.confirm(`${t.activateConfirm}\n\n${t.activateNote}`)) {
@@ -419,10 +419,10 @@ export default function MapsPage() {
                   </span>
                 ) : (
                   <button
-                    disabled={!isAdmin}
+                    disabled={!isOperator}
                     onClick={() => handleActivateMap(selectedMapId)}
-                    title={isAdmin ? t.activate : t.adminOnly}
-                    className={isAdmin ? 'btn-primary text-xs flex items-center gap-1.5' : 'btn-secondary text-xs flex items-center gap-1.5 cursor-not-allowed opacity-60'}
+                    title={isOperator ? t.activate : t.operatorOnly}
+                    className={isOperator ? 'btn-primary text-xs flex items-center gap-1.5' : 'btn-secondary text-xs flex items-center gap-1.5 cursor-not-allowed opacity-60'}
                   >
                     <Power size={14} /> {t.activate}
                   </button>
@@ -958,7 +958,7 @@ export default function MapsPage() {
                             >
                               {t.viewMap}
                             </button>
-                            {isAdmin && !r.active && (
+                            {isOperator && !r.active && (
                               <button
                                 onClick={() => handleActivateMap(r.id)}
                                 className="btn-primary text-xs"

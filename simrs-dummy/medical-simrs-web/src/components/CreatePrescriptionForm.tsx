@@ -3,7 +3,6 @@
 import { useState, useRef, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { createPrescriptionAction } from "@/app/actions/prescriptions";
-import { useConfirm } from "@/components/Confirm";
 import { useToast } from "@/components/Toast";
 import { bedDisplayName } from "@/lib/bed-info";
 import Select from "@/components/Select";
@@ -51,7 +50,6 @@ export default function CreatePrescriptionForm({
   const [items, setItems] = useState<PrescriptionItem[]>([
     { medicineId: "", quantity: 1, instructions: "" },
   ]);
-  const confirm = useConfirm();
   const formRef = useRef<HTMLFormElement>(null);
 
   // F1: jadwal minum berulang (kontrak §1.2) — opsional; kosong = satu kali manual.
@@ -82,13 +80,8 @@ export default function CreatePrescriptionForm({
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, [field]: value } : it)));
   }
 
-  async function handleConfirmSubmit() {
-    const ok = await confirm({
-      title: "Ajukan resep?",
-      message: `Resep dengan ${items.length} item obat akan diajukan ke farmasi.`,
-      confirmLabel: "Ajukan",
-    });
-    if (!ok || !formRef.current) return;
+  async function handleSubmit() {
+    if (!formRef.current) return;
     const fd = new FormData(formRef.current);
     setError(null);
     startTransition(async () => {
@@ -351,7 +344,7 @@ export default function CreatePrescriptionForm({
 
         <div className="flex gap-3">
           <button
-            type="button" onClick={handleConfirmSubmit}
+            type="button" onClick={handleSubmit}
             id="btn-submit-resep"
             disabled={isPending}
             className={btnPrimary}

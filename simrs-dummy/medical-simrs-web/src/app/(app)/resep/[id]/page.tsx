@@ -2,11 +2,10 @@ import prisma from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, FileText, AlertTriangle, Truck } from "lucide-react";
+import { ArrowLeft, FileText, AlertTriangle } from "lucide-react";
 import PrescriptionActions from "@/components/PrescriptionActions";
-import { StatusBadge, cardCls, btnPrimary } from "@/components/ui";
-import { ACTIVE_DELIVERY_STATUSES, deliveryStatusLabel } from "@/lib/delivery-status";
-import { PERMISSION_CODES } from "@/lib/rbac";
+import { StatusBadge, cardCls } from "@/components/ui";
+import { deliveryStatusLabel } from "@/lib/delivery-status";
 import { bedDisplayName } from "@/lib/bed-info";
 
 export const dynamic = "force-dynamic";
@@ -33,13 +32,6 @@ export default async function ResepDetailPage({
   });
 
   if (!rx) notFound();
-
-  const canRequestDelivery =
-    user?.roles.includes("SYSTEM_ADMIN") ||
-    user?.permissions.includes(PERMISSION_CODES.DELIVERY_CREATE);
-  const hasActiveDelivery = rx.deliveryRequests.some((d) =>
-    ACTIVE_DELIVERY_STATUSES.includes(d.status)
-  );
 
   return (
     <div className="space-y-5">
@@ -120,45 +112,9 @@ export default async function ResepDetailPage({
         </div>
       )}
 
-      {/* Prescription items */}
-      <div className={cardCls}>
-        <h2 className="mb-4 text-sm font-semibold text-slate-900">Item Obat ({rx.items.length})</h2>
-        <div className="space-y-2">
-          {rx.items.map((item) => (
-            <div
-              key={item.id}
-              className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm"
-            >
-              <div>
-                <p className="font-medium text-slate-900">{item.medicine.name}</p>
-                <p className="font-mono text-xs text-slate-400">{item.medicine.code}</p>
-              </div>
-              <div className="text-right">
-                <p className="font-semibold text-slate-900">
-                  {item.quantity} {item.medicine.unit}
-                </p>
-                <p className="text-xs text-slate-500">{item.instructions}</p>
-              </div>
-            </div>
-          ))}
-        </div>
-        {rx.notes && (
-          <p className="mt-3 text-xs text-slate-500">
-            <span className="font-semibold text-slate-700">Catatan: </span>
-            {rx.notes}
-          </p>
-        )}
-      </div>
-
       {/* Actions */}
       <PrescriptionActions rx={rx} user={user!} />
-
-      {rx.status === "READY_FOR_DELIVERY" && canRequestDelivery && !hasActiveDelivery && (
-        <Link href={`/pengantaran/baru?prescription=${rx.id}`} className={btnPrimary}>
-          <Truck className="h-4 w-4" />
-          Ajukan Pengantaran
-        </Link>
-      )}
+      {rx.notes && <p className="text-xs text-slate-500">Catatan resep: {rx.notes}</p>}
 
       {/* Delivery requests */}
       {rx.deliveryRequests.length > 0 && (

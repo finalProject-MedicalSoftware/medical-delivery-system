@@ -18,7 +18,7 @@ export default function RobotRegistryPage() {
   const { user, request } = useApp();
   const { dict, language } = useLanguage();
   const t = dict.robotRegistry, tc = dict.common;
-  const isAdmin = (user?.role || '').toUpperCase() === 'ADMIN';
+  const isOperator = (user?.role || '').toUpperCase() === 'OPERATOR';
   const [rows, setRows] = useState<Row[]>([]);
   const [form, setForm] = useState(blank);
   const [editing, setEditing] = useState<string | null>(null);
@@ -69,12 +69,12 @@ export default function RobotRegistryPage() {
   const date = (v?: string | null) => v ? new Date(v).toLocaleString(language === 'id' ? 'id-ID' : 'en-US') : '—';
   return <div className="space-y-6">
     <PageHeading title={t.title} description={t.subtitle} actions={<>
-      {isAdmin && <button onClick={startCreate} className="btn-primary flex items-center gap-2"><Bot size={18}/>{t.addRobot}</button>}
+      {isOperator && <button onClick={startCreate} className="btn-primary flex items-center gap-2"><Bot size={18}/>{t.addRobot}</button>}
       <button onClick={refresh} disabled={loading} className="btn-secondary flex items-center gap-2"><RefreshCw size={18}/>{tc.refresh}</button>
     </>} />
     {error && <div className="glass-panel p-4 border-error/40 bg-error/5 flex gap-2"><AlertOctagon size={16}/>{error}</div>}
     {success && <div className="glass-panel p-4">{success}</div>}
-    {isAdmin && showForm && <div className="glass-panel p-6">
+    {isOperator && showForm && <div className="glass-panel p-6">
       <h2 className="font-semibold mb-4">{editing ? 'Edit Robot' : t.addRobot}</h2>
       <form onSubmit={submit} className="grid md:grid-cols-3 gap-4">
         <label className="text-xs txt-sec">{t.robotName} *<input className={FIELD} value={form.name} onChange={e => update('name', e.target.value)} maxLength={150} required /></label>
@@ -99,9 +99,9 @@ export default function RobotRegistryPage() {
             <div><dt>{t.registeredAt}</dt><dd>{date(r.registeredAt)}</dd></div></dl>
           <div className="flex flex-wrap gap-2 mt-4">
             <button className="btn-secondary" onClick={() => setSelected(r)}>Detail</button>
-            {isAdmin && r.registrationStatus !== 'ARCHIVED' && <button className="btn-secondary" onClick={() => startEdit(r)}>Edit</button>}
-            {isAdmin && !['DISABLED','ARCHIVED'].includes(r.registrationStatus) && <button className="btn-secondary" disabled={saving} onClick={() => act(r,'disable')}>Disable</button>}
-            {isAdmin && r.registrationStatus === 'DISABLED' && <button className="btn-secondary" disabled={saving} onClick={() => act(r,'archive')}>Archive</button>}
+            {isOperator && r.registrationStatus !== 'ARCHIVED' && <button className="btn-secondary" onClick={() => startEdit(r)}>Edit</button>}
+            {isOperator && !['DISABLED','ARCHIVED'].includes(r.registrationStatus) && <button className="btn-secondary" disabled={saving} onClick={() => act(r,'disable')}>Disable</button>}
+            {isOperator && r.registrationStatus === 'DISABLED' && <button className="btn-secondary" disabled={saving} onClick={() => act(r,'archive')}>Archive</button>}
           </div>
         </article>)}</div>
     </div>
@@ -109,7 +109,7 @@ export default function RobotRegistryPage() {
       <div className="flex justify-between gap-3"><h2 className="font-semibold">{selected.name}</h2><button className="btn-secondary" onClick={() => setSelected(null)}>Tutup</button></div>
       <dl className="grid sm:grid-cols-2 gap-3 mt-4 text-sm">
         <div><dt>Robot ID</dt><dd>{selected.robotId}</dd></div>
-        {isAdmin && <div><dt>Device Code</dt><dd>{selected.deviceCode || '—'}</dd></div>}
+        {isOperator && <div><dt>Device Code</dt><dd>{selected.deviceCode || '—'}</dd></div>}
         <div><dt>Internal IP</dt><dd>{selected.internalIp || '—'}</dd></div>
         <div><dt>SSID</dt><dd>{selected.ssid || '—'}</dd></div>
         <div><dt>Status Registrasi</dt><dd>{selected.registrationStatus}</dd></div>

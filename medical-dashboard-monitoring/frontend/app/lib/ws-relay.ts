@@ -32,7 +32,7 @@ function matches(item: any, channels: Channel[]): boolean {
 }
 
 // ---- roster cache (dari uplink robot: READY/POSITION/BATTERY/ERROR) ----
-export interface RosterEntry { robot_id: string; lastCode: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null; }
+export interface RosterEntry { robot_id: string; lastCode: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null; freshness?: 'FRESH' | 'STALE' | 'UNKNOWN'; sessionEpoch?: number; gatewayReceiveSequence?: number; sourceTimestamp?: string | null; gatewayReceivedAt?: string; }
 
 // ---- state relay di globalThis ----
 // Next (dev & prod) mem-bundle tiap route terpisah → module instance ws-relay
@@ -65,24 +65,47 @@ export function relayUiId(): string | null {
   return base.startsWith('dashboard-') ? `${base}-${PROCESS_SALT}` : base;
 }
 
-function trackRoster(frame: any): void {
+const TELEMETRY_TTL_MS = (() => {
+  const value = Number(process.env.WS_TELEMETRY_TTL_MS ?? '45000');
+  return Number.isSafeInteger(value) && value > 0 ? value : 45000;
+})(); // Three gateway 15s heartbeat intervals; telemetry itself can be event-based.
+
+function trackRoster(frame: any): boolean {
   const id = frame?.data?.robot_id;
-  if (typeof id !== 'string' || !id) return;
+  if (typeof id !== 'string' || !id) return false;
   const e: RosterEntry = state.roster.get(id) ?? { robot_id: id, lastCode: frame.code, lastSeen: 0, status: 'UNKNOWN', position: null, battery: null };
+  const d = frame.data || {};
+  const epoch = d.sessionEpoch;
+  const sequence = d.gatewayReceiveSequence;
+  if (Number.isSafeInteger(epoch) && epoch > 0 &&
+      (!Number.isSafeInteger(sequence) || sequence < 1)) return false;
+  if (e.sessionEpoch !== undefined && (!Number.isSafeInteger(epoch) || epoch < e.sessionEpoch)) return false;
+  if (e.sessionEpoch === epoch && e.gatewayReceiveSequence !== undefined &&
+      (!Number.isSafeInteger(sequence) || sequence <= e.gatewayReceiveSequence)) return false;
+  if (Number.isSafeInteger(epoch) && epoch > 0) e.sessionEpoch = epoch;
+  if (Number.isSafeInteger(sequence) && sequence > 0) e.gatewayReceiveSequence = sequence;
   e.lastCode = frame.code;
   e.lastSeen = Date.now();
-  const d = frame.data || {};
+  e.freshness = d.freshness === 'UNKNOWN' ? 'UNKNOWN' : 'FRESH';
+  e.sourceTimestamp = typeof d.sourceTimestamp === 'string' ? d.sourceTimestamp : null;
+  e.gatewayReceivedAt = typeof d.gatewayReceivedAt === 'string' ? d.gatewayReceivedAt : undefined;
   if (frame.code === 'POSITION') e.position = d;
   if (frame.code === 'BATTERY') e.battery = d.battery_percent ?? d.battery ?? null;
   if (frame.code === 'READY') e.status = d.status === 'OFFLINE' ? 'OFFLINE' :
     d.device_authenticated === true ? (d.status || 'UNKNOWN') : 'UNKNOWN';
   if ((frame.code === 'READY' || frame.code === 'MODE') && typeof d.mode === 'string') e.mode = d.mode;
-  if (frame.code === 'ERROR') e.status = d.status || 'ERROR';
+  if (frame.code === 'ERROR') e.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
   state.roster.set(id, e);
+  return true;
 }
 
 export function rosterSnapshot(): RosterEntry[] {
-  return [...state.roster.values()].sort((a, b) => a.robot_id.localeCompare(b.robot_id));
+  const now = Date.now();
+  return [...state.roster.values()].map((entry) =>
+    now - entry.lastSeen >= TELEMETRY_TTL_MS
+      ? { ...entry, freshness: 'STALE' as const, status: 'UNKNOWN' }
+      : { ...entry }
+  ).sort((a, b) => a.robot_id.localeCompare(b.robot_id));
 }
 
 function connect(): void {
@@ -119,8 +142,9 @@ function connect(): void {
       socket.close(); // gateway tidak close; close handler yang memicu reconnect 3s
       return;
     }
+    if (!state.registered) return; // Ignore uplink until this socket has a valid SI UI ACK.
     if (getSession().conn.on !== true) return; // relay OFF -> diamkan subscriber.
-    if (item?.code) trackRoster(item);
+    if (item?.code && item.data?.robot_id && !trackRoster(item)) return;
     const text = JSON.stringify(item);
     for (const sub of state.subs.values()) {
       if (matches(item, sub.channels)) sub.send(text);
@@ -131,12 +155,20 @@ function connect(): void {
     if (state.ws !== socket) return; // close dari koneksi lama — abaikan.
     console.warn(`[BFF/relay] closed (${code}), reconnect 3s`);
     state.registered = false;
+    state.roster.clear();
     publishRelayState(false);
     state.ws = null;
     state.reconnectTimer = setTimeout(() => { state.reconnectTimer = null; connect(); }, 3000);
   });
 
-  socket.on('error', (err) => console.error('[BFF/relay] error:', err.message));
+  socket.on('error', (err) => {
+    if (state.ws !== socket) return;
+    console.error('[BFF/relay] error:', err.message);
+    state.registered = false;
+    state.roster.clear();
+    publishRelayState(false);
+    socket.close();
+  });
 }
 
 /** Pastikan koneksi relay hidup (idempoten). */
@@ -147,6 +179,7 @@ export function resetRelay(): void {
   if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
   if (state.ws) { state.ws.close(); state.ws = null; }
   state.registered = false;
+  state.roster.clear();
   publishRelayState(false);
 }
 

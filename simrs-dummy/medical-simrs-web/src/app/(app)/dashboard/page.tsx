@@ -25,6 +25,7 @@ async function getDashboardData() {
     roomsCount,
     medicinesCount,
     prescriptionsByStatus,
+    approvedItemsCount,
     deliveriesByStatus,
     recentPrescriptions,
     recentDeliveries,
@@ -34,6 +35,7 @@ async function getDashboardData() {
     prisma.room.count(),
     prisma.medicine.count({ where: { isActive: true } }),
     prisma.prescription.groupBy({ by: ["status"], _count: true }),
+    prisma.prescriptionItem.count({ where: { verificationStatus: "APPROVED" } }),
     prisma.deliveryRequest.groupBy({ by: ["status"], _count: true }),
     prisma.prescription.findMany({
       take: 5,
@@ -59,6 +61,7 @@ async function getDashboardData() {
     roomsCount,
     medicinesCount,
     prescriptionsByStatus,
+    approvedItemsCount,
     deliveriesByStatus,
     recentPrescriptions,
     recentDeliveries,
@@ -85,7 +88,7 @@ export default async function DashboardPage() {
     { label: "Ruang Rawat", val: data.roomsCount, icon: BedDouble, iconCls: "text-amber-600" },
     { label: "Obat Aktif", val: data.medicinesCount, icon: Pill, iconCls: "text-rose-600" },
     { label: "Total Resep", val: data.prescriptionsByStatus.reduce((s, r) => s + r._count, 0), icon: FileText, iconCls: "text-sky-600" },
-    { label: "Siap Kirim", val: rxByStatus["READY_FOR_DELIVERY"] ?? 0, icon: PackageCheck, iconCls: "text-teal-700" },
+    { label: "Obat Disetujui", val: data.approvedItemsCount, icon: PackageCheck, iconCls: "text-teal-700" },
     { label: "Pengantaran", val: data.deliveriesByStatus.reduce((s, r) => s + r._count, 0), icon: Truck, iconCls: "text-teal-600" },
     { label: "Menunggu Integrasi", val: (delByStatus["PENDING_INTEGRATION"] ?? 0) + (delByStatus["DELIVERY_REQUESTED"] ?? 0), icon: AlertCircle, iconCls: "text-amber-600" },
   ];
@@ -93,7 +96,6 @@ export default async function DashboardPage() {
   const quickActions = [
     { href: "/resep/baru", label: "Buat Resep", icon: FileText, perm: "prescription:create", tile: "hover:border-teal-600 hover:bg-teal-50", iconCls: "text-teal-700" },
     { href: "/resep?filter=SUBMITTED", label: "Antrean Farmasi", icon: ShieldCheck, perm: "prescription:verify", tile: "hover:border-sky-600 hover:bg-sky-50", iconCls: "text-sky-700" },
-    { href: "/pengantaran/baru", label: "Ajukan Pengantaran", icon: Truck, perm: "delivery:create", tile: "hover:border-teal-600 hover:bg-teal-50", iconCls: "text-teal-700" },
     { href: "/pasien/baru", label: "Tambah Pasien", icon: Users, perm: "master:manage", tile: "hover:border-emerald-600 hover:bg-emerald-50", iconCls: "text-emerald-700" },
   ].filter(
     (a) =>

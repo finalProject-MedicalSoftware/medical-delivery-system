@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 
 export default function DashboardPage() {
-  const { telemetry, robots, selectedRobotId, selectRobot, selectedRobotConnected, selectedRobotHasTelemetry, request, backendConnected } = useApp();
+  const { telemetry, robots, selectedRobotId, selectRobot, selectedRobotConnected, selectedRobotHasTelemetry, request, backendConnected, user } = useApp();
+  const isFarmasi = user?.role?.toUpperCase() === 'FARMASI';
   const { dict, language } = useLanguage();
   const t = dict.dashboard;
   const [deliveries, setDeliveries] = useState<any[]>([]);
@@ -53,14 +54,14 @@ export default function DashboardPage() {
             <span className="status-pill status-info">{dict.missions.statusExecuting}</span>
             <p className="font-semibold">{telemetry.activeMissionId}</p>
             <p className="text-sm txt-sec">{telemetry.speed} m/s · ({telemetry.pose.x.toFixed(2)}m, {telemetry.pose.y.toFixed(2)}m)</p>
-            <Link href="/tracking" className="btn-primary inline-flex gap-2 items-center">{t.openTracking}<ArrowRight size={16} /></Link>
-          </div> : <EmptyState icon={ClipboardList} title={language === 'id' ? 'Belum ada misi aktif' : 'No active mission'} description={language === 'id' ? 'Mulai misi baru untuk mengirim obat.' : 'Start a new medicine delivery mission.'} action={<Link href="/missions/create" className="btn-primary inline-flex items-center gap-2"><Plus size={20} />{language === 'id' ? 'Mulai Misi' : 'Start mission'}</Link>} />}
-          <Link href="/tracking" className="text-sm text-accent inline-flex gap-2 items-center">{t.openTracking}<ArrowRight size={14} /></Link>
+            <Link href="/monitoring" className="btn-primary inline-flex gap-2 items-center">Monitoring<ArrowRight size={16} /></Link>
+          </div> : <EmptyState icon={ClipboardList} title={language === 'id' ? 'Belum ada misi aktif' : 'No active mission'} description={isFarmasi ? 'Pilih pasien SIMRS untuk membuat pengantaran obat.' : 'Pantau misi pengantaran dari halaman Monitoring.'} action={<Link href={isFarmasi ? '/missions' : '/monitoring'} className="btn-primary inline-flex items-center gap-2">{isFarmasi && <Plus size={20} />}{isFarmasi ? 'Buat Misi' : 'Buka Monitoring'}</Link>} />}
+          <Link href="/monitoring" className="text-sm text-accent inline-flex gap-2 items-center">Monitoring<ArrowRight size={14} /></Link>
         </section>
         <section className="glass-panel dashboard-main-card p-6">
           <div className="flex justify-between items-center gap-3 mb-6"><h2 className="section-title"><Bell size={24} />{language === 'id' ? 'Antrean Pengiriman Obat' : 'Medicine Delivery Queue'}</h2><span className="status-pill status-danger">{deliveries.length}</span></div>
           {deliveries.length === 0 ? <EmptyState icon={BedDouble} title={dict.simrs.deliveryEmpty} /> : deliveries.map(del => <article key={del.requestCode} className="delivery-card">
-            <div className="flex items-center gap-3"><BedDouble size={25} className="txt-sec shrink-0" /><div className="min-w-0 flex-1"><h3 className="font-bold">{del.roomName || del.roomCode}</h3><p className="txt-sec text-sm break-all">{del.requestCode}</p></div><Link href={`/missions/create${del.patientMrn || del.patient?.mrn ? `?mrn=${encodeURIComponent(del.patientMrn || del.patient.mrn)}` : ''}`} aria-label={t.newMission + ' ' + del.requestCode} className="bg-accent text-white rounded-full p-2"><ArrowRight size={20} /></Link></div>
+            <div className="flex items-center gap-3"><BedDouble size={25} className="txt-sec shrink-0" /><div className="min-w-0 flex-1"><h3 className="font-bold">{del.roomName || del.roomCode}</h3><p className="txt-sec text-sm break-all">{del.requestCode}</p></div>{isFarmasi && <Link href={`/missions${del.patientMrn || del.patient?.mrn ? `?mrn=${encodeURIComponent(del.patientMrn || del.patient.mrn)}` : ''}`} aria-label={t.newMission + ' ' + del.requestCode} className="bg-accent text-white rounded-full p-2"><ArrowRight size={20} /></Link>}</div>
             <div className="text-xs txt-sec mt-3 space-y-1"><p>{t.patient}: {del.patientName ?? del.patient?.fullName ?? '—'} ({del.patientMrn ?? del.mrn ?? del.patient?.mrn ?? '—'})</p><p>{t.medicine}: {del.medicineName ?? del.medicine ?? del.prescription?.medicineName ?? '—'}</p></div>
             {del.isInfectious && <p className="mt-3 p-2 bg-error/10 text-error rounded-lg text-sm flex gap-2"><ShieldAlert size={16} />{t.infectious} — APD</p>}
             <span className="status-pill status-info inline-block mt-3">{del.status}</span>
@@ -69,7 +70,7 @@ export default function DashboardPage() {
         </section>
       </div>
       <section className="glass-panel p-6">
-        <div className="flex justify-between items-center mb-5"><h2 className="section-title"><Clock size={22} />{t.recentMissions}</h2><Link href="/missions" className="text-accent text-sm">{t.viewAll}</Link></div>
+        <div className="flex justify-between items-center mb-5"><h2 className="section-title"><Clock size={22} />{t.recentMissions}</h2><Link href="/monitoring" className="text-accent text-sm">{t.viewAll}</Link></div>
         {recentMissions.length === 0 ? <p className="txt-sec text-sm py-5">{t.noMissions}</p> : <div className="divide-y divide-border-base">{recentMissions.map(m => <div key={m.id} className="py-4 flex justify-between gap-4"><div><p className="font-semibold">{m.waypointName || m.roomCode || dict.maps.waypoints}</p><p className="text-xs txt-sec">{m.requestCode} · {new Date(m.createdAt).toLocaleTimeString(language === 'id' ? 'id-ID' : 'en-US')} · {m.createdBy}</p></div><span className={`status-pill self-center ${statusPillClass(m.status)}`}>{missionStatusLabel(m.status, dict)}</span></div>)}</div>}
       </section>
     </div>
