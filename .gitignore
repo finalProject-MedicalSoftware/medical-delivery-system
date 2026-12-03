@@ -49,6 +49,7 @@ ini-ss-tifa/
 inirobot/
 robot/
 programTIFA/
+nevo-main/
 # HMI = repo git sendiri (finalProject-MedicalSoftware/medical-hmi)
 medical-hmi/
 
