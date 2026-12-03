@@ -40,9 +40,14 @@ export function familyScheduleUrl(requestCode: string, baseUrl?: string): string
   return `${base}${familySchedulePath(requestCode, signScheduleToken(requestCode))}`;
 }
 
+function safeScheduleUrl(requestCode: string): string | null {
+  try { return familyScheduleUrl(requestCode); } catch { return null; }
+}
+
 export interface HmiBrief {
   patient: { mrnHash: string; initials: string; allergies: string[] };
-  scheduleUrl: string;
+  /** null bila QR_SIGNING_SECRET belum diset: HMI menyembunyikan QR jadwal keluarga. */
+  scheduleUrl: string | null;
 }
 
 export function hmiBrief(p: { mrn: string; fullName: string; allergies: string[] }, requestCode: string): HmiBrief {
@@ -52,6 +57,6 @@ export function hmiBrief(p: { mrn: string; fullName: string; allergies: string[]
       initials: initials(p.fullName),
       allergies: p.allergies.map((a) => a.trim()).filter(Boolean),
     },
-    scheduleUrl: familyScheduleUrl(requestCode),
+    scheduleUrl: safeScheduleUrl(requestCode),
   };
 }

@@ -1,7 +1,10 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll } from "vitest";
 import { hmiBrief, initials, mrnHash } from "@/lib/hmi-brief";
 import { signScheduleToken, verifyScheduleToken } from "@/lib/schedule-token";
 import { signScanToken } from "@/lib/qr-token";
+
+// Secret khusus tes (bukan secret sungguhan); token gelang & jadwal wajib >= 32 byte.
+beforeAll(() => { process.env.QR_SIGNING_SECRET = "test-only-qr-signing-secret-0123456789abcdef"; });
 
 describe("hmi-brief", () => {
   it("mrnHash = SHA-256 hex dari MRN (spasi tepi diabaikan)", () => {
@@ -31,6 +34,13 @@ describe("schedule-token", () => {
     expect(verifyScheduleToken("DELIV-2", t)).toBe(false);
     expect(verifyScheduleToken("DELIV-1", t, Date.now() + 61_000)).toBe(false);
     expect(verifyScheduleToken("DELIV-1", undefined)).toBe(false);
+  });
+  it("tanpa QR_SIGNING_SECRET: brief tetap jadi, scheduleUrl null", () => {
+    const saved = process.env.QR_SIGNING_SECRET;
+    delete process.env.QR_SIGNING_SECRET;
+    try {
+      expect(hmiBrief({ mrn: "SYN-MRN-001", fullName: "Budi", allergies: [] }, "DELIV-1").scheduleUrl).toBeNull();
+    } finally { process.env.QR_SIGNING_SECRET = saved; }
   });
   it("token gelang tidak bisa dipakai membuka jadwal (prefiks berbeda)", () => {
     expect(verifyScheduleToken("DELIV-1", signScanToken("DELIV-1"))).toBe(false);

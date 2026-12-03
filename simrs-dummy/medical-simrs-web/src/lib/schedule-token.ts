@@ -13,13 +13,13 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 /** Default 3 hari: cukup untuk keluarga menyimpan jadwal, tidak berlaku selamanya. */
 const DEFAULT_TTL_SECONDS = 60 * 60 * 24 * 3;
 
+/** Secret sama dengan token gelang (qr-token.ts): wajib QR_SIGNING_SECRET >= 32 byte, tanpa nilai cadangan. */
 function secret(): string {
-  return (
-    process.env.QR_SIGNING_SECRET?.trim() ||
-    process.env.AUTH_SECRET?.trim() ||
-    process.env.NEXTAUTH_SECRET?.trim() ||
-    "simrs_dummy_local_secret_key_development_only_2026"
-  );
+  const configured = process.env.QR_SIGNING_SECRET?.trim();
+  if (!configured || Buffer.byteLength(configured, "utf8") < 32) {
+    throw new Error("QR_SIGNING_SECRET must be configured with at least 32 bytes");
+  }
+  return configured;
 }
 
 function sign(requestCode: string, exp: number): string {
@@ -43,6 +43,8 @@ export function verifyScheduleToken(requestCode: string, token: string | undefin
   const exp = Number(token.slice(0, dot));
   if (!Number.isSafeInteger(exp) || exp * 1000 <= now) return false;
   const given = Buffer.from(token.slice(dot + 1), "utf-8");
-  const expected = Buffer.from(sign(requestCode, exp), "utf-8");
+  let expected: Buffer;
+  try { expected = Buffer.from(sign(requestCode, exp), "utf-8"); }
+  catch { return false; } // secret belum dikonfigurasi: tolak, jangan 500
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
