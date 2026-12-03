@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { PageHeading, RobotArtwork } from '../components/NevoUI';
+import RobotMapDeploy from './RobotMapDeploy';
 import MapViewer, { MapMetadata, WaypointItem } from './MapViewer';
 import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
@@ -52,7 +53,7 @@ const YAW_PRESETS: [string, 'presetFront' | 'presetLeft' | 'presetBack' | 'prese
 ];
 
 export default function MapsPage() {
-  const { user, request } = useApp();
+  const { user, request, selectedRobotId } = useApp();
   const { dict, language } = useLanguage();
   const t = dict.maps;
   const locale = language === 'id' ? 'id-ID' : 'en-US';
@@ -426,6 +427,19 @@ export default function MapsPage() {
                   >
                     <Power size={14} /> {t.activate}
                   </button>
+                )}
+                {isOperator && (
+                  <RobotMapDeploy
+                    key={selectedMapId}
+                    mapId={selectedMapId}
+                    defaultRobotId={selectedRobotId}
+                    enabled={isOperator}
+                    onRobotActive={async () => {
+                      // Robot sudah memakai peta ini (ACK MAP_SELECTED SUCCESS) → web harus menunjuk peta yang sama untuk waypoint misi.
+                      if (!selectedMapMeta.active) await request(`maps/${selectedMapId}/activate`, { method: 'POST' });
+                      await loadInitialData();
+                    }}
+                  />
                 )}
                 <a
                   href={`/api/proxy/maps/${selectedMapId}/preview`}

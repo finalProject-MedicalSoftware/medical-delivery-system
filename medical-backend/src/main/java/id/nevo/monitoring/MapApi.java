@@ -111,12 +111,18 @@ public class MapApi {
     public Map<String, Object> ros(@RequestPart("yaml") MultipartFile config, @RequestPart("image") MultipartFile image, Authentication user) throws IOException {
         byte[] y = file(config, Set.of(".yaml", ".yml"));
         byte[] img = file(image, Set.of(".pgm", ".png"));
+        return importRos(y, img, image.getOriginalFilename(), user.getName(), "map.yaml", Map.of());
+    }
+
+    /** Validasi + simpan peta ROS (yaml + pgm/png). Dipakai impor manual web dan unggahan robot. */
+    public Map<String, Object> importRos(byte[] y, byte[] img, String imageFileName, String who, String label,
+                                  Map<String, Object> extraSummary) throws IOException {
         JsonNode root = parseYaml(y);
         if (root == null || !root.isObject()) throw bad("Invalid ROS map YAML");
         String expected = root.path("image").asText("");
         if (expected.isBlank() || expected.equals(".") || expected.equals("..")
                 || expected.contains("/") || expected.contains("\\") || expected.contains(":")
-                || !expected.equals(image.getOriginalFilename())) {
+                || !expected.equals(imageFileName)) {
             throw bad("YAML image filename does not match upload");
         }
 
@@ -208,14 +214,51 @@ public class MapApi {
         summary.put("webValidity", "WEB_VALID");
         summary.put("robotArtifactStatus", name.endsWith(".pgm") ? "FORMAT_VALIDATED_ONLY" : "NOT_VALIDATED");
         summary.put("note", "Web visualization only; no ROS map deployment");
+        summary.putAll(extraSummary);
 
         Map<String, byte[]> filesToStore = new LinkedHashMap<>();
         filesToStore.put("map.yaml", y);
         filesToStore.put(expected, img);
         filesToStore.put("preview.png", previewPngBytes);
 
-        UUID id = record("ROS", "map.yaml", y, summary, user.getName(), filesToStore);
+        UUID id = record("ROS", label, y, summary, who, filesToStore);
         return Map.of("id", id, "summary", summary, "active", false);
+    }
+
+    /**
+     * Paket peta untuk robot (frame MAP_DATA): zip {map.yaml, <image>} base64 + map_id integer.
+     * Robot (robot_api_node handleMapData/handleMapSelected) membaca file dari map_<map_id>/.
+     */
+    @GetMapping("/maps/{id}/robot-package")
+    public Map<String, Object> robotPackage(@PathVariable UUID id) throws IOException {
+        var rows = db.queryForList("SELECT storage_path, robot_map_id, summary::text AS summary_text FROM m_mapping_import WHERE id=? AND kind='ROS'", id);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Map not found");
+        var row = rows.get(0);
+        String image = json.readTree(row.get("summary_text").toString()).path("image").asText("");
+        Path dir = Path.of(Objects.toString(row.get("storage_path"), ""));
+        if (image.isBlank() || !image.toLowerCase(Locale.ROOT).endsWith(".pgm")) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Robot hanya menerima peta PGM");
+        }
+        Path yamlFile = dir.resolve("map.yaml");
+        Path imageFile = dir.resolve(image).normalize();
+        if (!imageFile.startsWith(dir) || !Files.isRegularFile(yamlFile) || !Files.isRegularFile(imageFile)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "File peta tidak lengkap di penyimpanan");
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (var zip = new java.util.zip.ZipOutputStream(out)) {
+            for (Path p : List.of(yamlFile, imageFile)) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(p.getFileName().toString()));
+                zip.write(Files.readAllBytes(p));
+                zip.closeEntry();
+            }
+        }
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("mapId", id);
+        res.put("robotMapId", ((Number) row.get("robot_map_id")).intValue());
+        res.put("format", "zip");
+        res.put("encoding", "base64");
+        res.put("payload", Base64.getEncoder().encodeToString(out.toByteArray()));
+        return res;
     }
 
     @GetMapping("/mappings")

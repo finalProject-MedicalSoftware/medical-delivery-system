@@ -411,3 +411,8 @@ lalu menunggu tombol "Coba lagi".
 (merah, tanpa animasi, kalimat tetap "Robot berhenti darurat. Perawat akan
 membantu."). Presentasi dan panggilan dihentikan. Layar keluar hanya saat robot
 mengirim `STATUS`/`READY` berikutnya, atau perawat menekan "Selesai" di Mode Perawat.
+
+Arah sebaliknya (3/12/2026): Mode Perawat punya tombol **"STOP DARURAT robot"** yang
+mengirim downlink `EMERGENCY_STOP {reason:"HMI_PERAWAT"}` (aturan gateway di
+`robot-ws-tifa.md` §5c) dan sekaligus menampilkan layar henti darurat lokal sampai
+perawat menekan "Henti darurat sudah ditangani".

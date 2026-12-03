@@ -92,7 +92,9 @@ function trackRoster(frame: any): boolean {
   if (frame.code === 'POSITION') e.position = d;
   if (frame.code === 'BATTERY') e.battery = d.battery_percent ?? d.battery ?? null;
   if (frame.code === 'READY') e.status = d.status === 'OFFLINE' ? 'OFFLINE' :
-    d.device_authenticated === true ? (d.status || 'UNKNOWN') : 'UNKNOWN';
+    d.device_authenticated === true ? (d.status || 'UNKNOWN') :
+    // Robot melapor siap tetapi identitas perangkat belum terverifikasi: tampilkan apa adanya, bukan bukti aman gerak.
+    d.ready === true ? 'READY_UNVERIFIED' : 'UNKNOWN';
   if ((frame.code === 'READY' || frame.code === 'MODE') && typeof d.mode === 'string') e.mode = d.mode;
   if (frame.code === 'ERROR') e.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
   state.roster.set(id, e);

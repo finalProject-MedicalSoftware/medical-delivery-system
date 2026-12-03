@@ -259,7 +259,9 @@ const DOWNLINK_CODES = new Set([
   'INTERRUPT', 'INTERRUPT_CONFIRM', 'INTERRUPT_CANCEL',
   'PICKUP_CONFIRM',
   // HMI tablet -> robot (bukan gerak): selesai menjelaskan obat, status video call
-  'PRESENT_DONE', 'CALL_STATE'
+  'PRESENT_DONE', 'CALL_STATE',
+  // Stop darurat perangkat lunak (pola TIFA): EMERGENCY_STOP selalu lolos; ESTOP_RESET ikut gate gerak.
+  'EMERGENCY_STOP', 'ESTOP_RESET'
 ]);
 const NON_MOTION_CODES = new Set(['PRESENT_DONE', 'CALL_STATE']);
 
@@ -271,8 +273,23 @@ function resolveTarget(msg) {
 }
 
 function isTargetedStop(code, data) {
+  if (code === 'EMERGENCY_STOP') return true;
   return code === 'TELEOP' && data && typeof data === 'object' &&
     data.linear === 0 && data.angular === 0;
+}
+
+/**
+ * Robot yang belum mengenal EMERGENCY_STOP membuang kode tak dikenal. Karena itu E-stop juga
+ * mengirim TELEOP nol (hentikan gerak manual) dan INTERRUPT (jeda goal Nav2; robot diam → REJECTED tanpa efek).
+ * Melanjutkan setelah reset tetap keputusan operator: INTERRUPT_CANCEL (lanjut) / INTERRUPT_CONFIRM (batal).
+ */
+function emergencyFrames(robotId, data) {
+  const base = { robot_id: robotId };
+  return [
+    { code: 'EMERGENCY_STOP', data: { ...base, reason: typeof data?.reason === 'string' ? data.reason.slice(0, 80) : 'WEB' } },
+    { code: 'TELEOP', data: { ...base, linear: { x: 0, y: 0, z: 0 }, angular: { x: 0, y: 0, z: 0 } } },
+    { code: 'INTERRUPT', data: { ...base } }
+  ];
 }
 
 /**
@@ -309,10 +326,19 @@ async function handleUIDownlink(socket, msg) {
   if (!config.ALLOW_ROBOT_MOTION && !NON_MOTION_CODES.has(msg.code) && !isTargetedStop(msg.code, msg.data)) {
     return send(socket, { code: 'ERROR', data: { error: 'DEVICE_AUTH_UNAVAILABLE' } });
   }
-  const eligible = await registry.lookup(target);
-  if (!eligible.ok) return send(socket, { code: 'ERROR', data: { error: eligible.reason } });
+  const stopFrame = isTargetedStop(msg.code, msg.data);
+  // Upaya berhenti tidak boleh tertahan registry/backend yang lambat atau mati.
+  if (!stopFrame) {
+    const eligible = await registry.lookup(target);
+    if (!eligible.ok) return send(socket, { code: 'ERROR', data: { error: eligible.reason } });
+  }
   const sock = sessionManager.getRobot(target);
   if (!sock) return send(socket, { code: 'ERROR', data: { error: 'ROBOT_OFFLINE', robot_id: target } });
+  if (msg.code === 'EMERGENCY_STOP') {
+    const sentAll = emergencyFrames(target, msg.data).map((f) => send(sock, f)).every(Boolean);
+    logger.warn(`[Router] EMERGENCY_STOP -> ${target} (${sentAll ? 'terkirim' : 'sebagian gagal'})`);
+    return send(socket, { code: 'STOP_DELIVERY', data: { robot_id: target, sent: 'EMERGENCY_STOP', outcome: sentAll ? 'SENT_UNCONFIRMED' : 'UNKNOWN' } });
+  }
   const frame = uiFrame(msg.code, { ...msg.data, robot_id: target }, teleopCfg());
   if (!frame) return send(socket, { code: 'ERROR', data: { error: 'INVALID_PARAMS', robot_id: target } });
   const delivered = send(sock, frame);
@@ -403,7 +429,8 @@ async function handleIncoming(socket, rawData) {
     msg?.code && sessionManager.get(socket)?.identity?.type === 'UI' ?
       (isTargetedStop(msg.code, msg.data) ? 'stop' : 'command') :
     msg?.action === 'subscribe' ? 'handshake' : 'invalid';
-  if (!allowFrame(sessionManager.get(socket), category)) {
+  // Stop/E-stop tidak pernah dibatasi rate (pola TIFA): memutus sesi saat operator menekan STOP berulang berbahaya.
+  if (category !== 'stop' && !allowFrame(sessionManager.get(socket), category)) {
     if (category === 'command') {
       const bucket = sessionManager.get(socket)?.rateBuckets?.command;
       if (bucket && !bucket.warned) { bucket.warned = true; sendError(socket, 'RATE_LIMITED', category); }

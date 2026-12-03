@@ -14,6 +14,7 @@ import { csrfHeaders } from '../lib/csrf';
 import { useLanguage } from './LanguageProvider';
 import LanguageSwitcher from './LanguageSwitcher';
 import UserDropdown from './UserDropdown';
+import EmergencyStopButton from './EmergencyStopButton';
 import { NevoBrand } from './NevoUI';
 
 export interface RobotTelemetry {
@@ -512,7 +513,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               {telemetry.simulated && <span className="status-pill status-warning">{dict.common.simulated}</span>}
               <span className="hidden sm:block text-xs txt-sec">Hospital Robotics Operations</span>
             </div>
-            <div className="flex items-center gap-3"><LanguageSwitcher /><UserDropdown username={user.username} role={user.role} onLogoutClick={logout} /></div>
+            <div className="flex items-center gap-3"><EmergencyStopButton robotId={selectedRobotId} /><LanguageSwitcher /><UserDropdown username={user.username} role={user.role} onLogoutClick={logout} /></div>
           </header>
           <main id="main-content" className="nevo-main flex-1 overflow-y-auto">{children}</main>
         </div>

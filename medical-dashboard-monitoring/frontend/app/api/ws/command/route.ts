@@ -15,6 +15,7 @@ const DOWNLINK_CODES = new Set([
   'MAP_SELECTED', 'MAP_DATA',
   'INTERRUPT', 'INTERRUPT_CONFIRM', 'INTERRUPT_CANCEL',
   'PICKUP_CONFIRM',
+  'EMERGENCY_STOP', 'ESTOP_RESET',
 ]);
 
 type Profile = { username: string; role: string };
@@ -45,9 +46,6 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const profile = await currentUser(req);
   if (!profile) return unauthorized();
-  if (profile.role.toUpperCase() !== 'OPERATOR') {
-    return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 });
-  }
   if (!validBffMutation(req)) return NextResponse.json({ error: 'CSRF_ORIGIN_INVALID' }, { status: 403 });
   const body = await req.json().catch(() => ({}));
   const code: string = typeof body?.code === 'string' ? body.code : '';
@@ -57,6 +55,21 @@ export async function POST(req: NextRequest) {
   }
   if (typeof data.robot_id !== 'string' || !data.robot_id.trim()) {
     return NextResponse.json({ error: 'ROBOT_ID_REQUIRED' }, { status: 400 });
+  }
+  // Stop darurat: setiap pengguna yang login boleh menghentikan robot (keselamatan > peran),
+  // tanpa gate gerak dan tanpa cek roster (gateway yang menjawab ROBOT_OFFLINE).
+  if (code === 'EMERGENCY_STOP') {
+    const sent = sendDownlink({ code, data: { robot_id: data.robot_id, reason: `WEB:${profile.username}`.slice(0, 80) } });
+    console.warn(`[ws/command] EMERGENCY_STOP ${data.robot_id} oleh ${profile.username} (${profile.role}): ${sent ? 'terkirim' : 'relay putus'}`);
+    return sent
+      ? NextResponse.json({ accepted: true, outcome: 'QUEUED_UNCONFIRMED', robotId: data.robot_id })
+      : NextResponse.json({ error: 'RELAY_NOT_CONNECTED' }, { status: 503 });
+  }
+  if (profile.role.toUpperCase() !== 'OPERATOR') {
+    return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 });
+  }
+  if (code === 'ESTOP_RESET') {
+    console.warn(`[ws/command] ESTOP_RESET ${data.robot_id} oleh ${profile.username}`);
   }
   if (code === 'TELEOP') {
     const linear = data.linear;

@@ -184,7 +184,8 @@ Aturan gateway `medical-ws`:
 - Whitelist kode (`DOWNLINK_CODES`): `TELEOP`, `MOVE`, `OP`, `MODE`,
   `MAPPING_START`, `MAPPING_STOP`, `MAPPING_SAVE`, `MAPPING_FLAG`,
   `MAP_SELECTED`, `MAP_DATA`, `INTERRUPT`, `INTERRUPT_CONFIRM`,
-  `INTERRUPT_CANCEL`, `PICKUP_CONFIRM` — di luar itu
+  `INTERRUPT_CANCEL`, `PICKUP_CONFIRM`, `PRESENT_DONE`, `CALL_STATE`,
+  `EMERGENCY_STOP`, `ESTOP_RESET` (§5c) — di luar itu
   `ERROR/CODE_NOT_ALLOWED`.
 - Target: `data.robot_id` (string, di-inject ulang oleh gateway sebelum
   diteruskan) atau top-level `{action:"robot", id}`; absen → broadcast ke
@@ -198,10 +199,13 @@ browser) — `POST /api/ws/command {code, data}` pada
 `medical-dashboard-monitoring/frontend` memvalidasi whitelist yang sama,
 `MAP_ID_MUST_BE_INTEGER` untuk `data.map_id`, `RELAY_NOT_CONNECTED` (503)
 bila relay belum SI ke gateway, lalu meneruskan frame ke relay. Teleop
-halaman `/robots` (tombol hold + WASD) mengirim `{code:"TELEOP",
-data:{linear,angular,robot_id}}` pada 10 Hz dengan stop `{linear:0,
-angular:0}` saat tombol/key dilepas. Kontrol mapping memakai
-`MAPPING_START/STOP/SAVE/FLAG` + `MAP_SELECTED {map_id}`.
+halaman `/robots` (tombol hold + WASD, pola TIFA `TeleopDpad`, revisi
+3/12/2026) mengirim `{code:"TELEOP", data:{linear,angular,robot_id}}`
+**ulang tiap 150 ms selama ditahan** dengan ramp naik 25/50/75/100 %,
+ramp turun 75/50/25 % lalu `{linear:0, angular:0}` saat dilepas; tombol
+Stop/E-stop/blur tab tetap langsung nol. `linear`/`angular` adalah fraksi
+batas gateway (`TELEOP_MAX_LINEAR/ANGULAR`); level Pelan = 0,5 (default),
+Normal = 1,0. Kontrol mapping memakai payload §5d.
 
 #### ACK `MAPPING_FLAG` membawa pose (keputusan kontrak — 5/11/2026)
 
@@ -213,6 +217,79 @@ data:{...}}` yang kini **memuat koordinat pose saat flag**: `data.x`,
 flag dari UI tidak punya pose sehingga tidak di-insert. Tanpa pose robot,
 tidak ada goal koordinat live; jalur prod yang sudah terbukti tetaplah
 `POST /api/maps/upload/full` → `saveMapMetadata` (`m_goal` CUSTOM).
+
+### 5c. Stop darurat perangkat lunak `EMERGENCY_STOP` / `ESTOP_RESET` (baru 3/12/2026, pola TIFA)
+
+Robot NEVO **tidak punya E-stop fisik**; ini upaya henti lewat jaringan,
+bukan pengganti pengawasan manusia.
+
+| Frame UI → gateway | Data | Aturan |
+|---|---|---|
+| `EMERGENCY_STOP` | `{robot_id, reason?}` (reason ≤ 80 karakter) | Lolos gate `ALLOW_ROBOT_MOTION`, tanpa rate limit (kategori `stop`), tanpa cek registry backend. Gateway mengirim ke robot berurutan: `EMERGENCY_STOP {robot_id, reason}`, `TELEOP` vektor nol, `INTERRUPT {robot_id}` (cadangan untuk robot yang belum mengenal `EMERGENCY_STOP`; `INTERRUPT` saat robot tidak MOVING dijawab `ACK REJECTED` tanpa efek). Balasan ke UI: `STOP_DELIVERY {robot_id, sent:"EMERGENCY_STOP", outcome:"SENT_UNCONFIRMED"\|"UNKNOWN"}`; dicatat `logger.warn`. |
+| `ESTOP_RESET` | `{robot_id}` | Diteruskan verbatim; ikut gate `ALLOW_ROBOT_MOTION`. Tidak melanjutkan misi: misi terjeda tetap butuh `INTERRUPT_CANCEL` (lanjut) atau `INTERRUPT_CONFIRM` (batal). |
+
+BFF `POST /api/ws/command`: `EMERGENCY_STOP` boleh oleh **semua pengguna
+login** (OPERATOR/FARMASI), tanpa gate gerak dan tanpa cek roster,
+`reason = "WEB:<username>"`; `ESTOP_RESET` hanya OPERATOR. Tombol STOP
+global ada di header dashboard (target semua robot online) dan di Mode
+Perawat HMI (`reason:"HMI_PERAWAT"`, layar henti darurat lokal).
+
+Balasan robot yang diharapkan (rancangan, ditiru `fake-robot.js`):
+`ACK EMERGENCY_STOP STOPPED`, `ACK ESTOP_RESET RESET|REJECTED`. **Robot
+NEVO saat ini belum punya handler** (rencana R2); sampai itu ada, yang
+efektif hanya `TELEOP` nol dan `INTERRUPT` (jeda goal Nav2). ACK/WS
+terkirim bukan bukti robot berhenti secara fisik.
+
+### 5d. Mapping manual dari web + unggah peta + aktivasi (baru 3/12/2026)
+
+Payload mengikuti `robot_api_node` (`handleMapping*`, `uploadMapToServer`,
+`handleMapData`, `handleMapSelected`):
+
+| Frame | Data wajib | ACK robot |
+|---|---|---|
+| `MAPPING_START` | `status:true` | `STARTED` / `REJECTED` |
+| `MAPPING_FLAG` | `status:true, is_auto:false, goal_name` (hanya mode MAPPING) | `FLAGGED` / `REJECTED` |
+| `MAPPING_STOP` | `status:false` | `STOPPED` / `REJECTED` |
+| `MAPPING_SAVE` | `status:true, map_name, category, category_type` | `SAVED`, lalu robot mengunggah; gagal → `ERROR UPLOAD_ERROR` |
+| `MAP_DATA` | `map_id:int, format:"zip", encoding:"base64", payload` | `RECEIVED`; galat `MAP_FORMAT_ERROR`/`MAP_DATA_ERROR` |
+| `MAP_SELECTED` | `map_id:int` | `PENDING_MAP_DATA` \| `LOADING` → `SUCCESS`; galat `MAP_FILE_MISSING`/`MAP_LOAD_FAILED`/`MAP_ERROR` |
+
+Konvensi `goal_name` dari web: `RUANG:BED` atau `RUANG` (kode SIMRS),
+selain itu nama bebas `[A-Za-z0-9_.-]{1,60}`. `map_name` `[A-Za-z0-9_.-]{1,60}`
+(backend menerima ≤ 100).
+
+**Unggah peta dari robot** — `POST /api/v1/robot-maps/upload` (backend,
+multipart, format sama dengan yang robot kirim ke server TIFA
+`/api/maps/upload/full`):
+
+- Field: `mapName`, `uploadedBy` (diabaikan), `pgmFile` (.pgm), `yamlFile`
+  (.yaml, `image` = nama file PGM), `categories` (diabaikan),
+  `destinations` (JSON array ≤ 200: `destination_name`, `x`, `y`, `yaw`,
+  `is_home`).
+- Mati kecuali `ROBOT_MAP_UPLOAD_ENABLED=true` (404). Bila
+  `ROBOT_MAP_UPLOAD_TOKEN` diisi, header `X-Robot-Upload-Token` wajib cocok
+  (401). Tanpa sesi/CSRF (robot belum punya identitas perangkat) — hanya
+  untuk jaringan uji tepercaya.
+- Validasi YAML/PGM sama dengan impor ROS manual (`MapApi.importRos`).
+  Disimpan sebagai peta ROS **tidak aktif**, `summary.source="ROBOT_UPLOAD"`,
+  `reviewStatus="PENDING_REVIEW"`, `homeBase` dari tujuan `is_home=1`.
+- Tiap flag di dalam batas peta → `m_waypoint` (`created_by=ROBOT_UPLOAD`);
+  label `RUANG[:BED]` yang ada di direktori SIMRS aktif dan belum dipakai
+  langsung dikaitkan `room_code`/`bed_id`, selain itu tanpa ruang/bed.
+- Balasan 201: `{id, robotMapId, waypoints, linkedToSimrs, skippedOutOfBounds, reviewStatus}`.
+
+**Nomor peta robot** — migrasi `V21`: `m_mapping_import.robot_map_id`
+INTEGER identity unik (robot butuh `map_id` integer; id kita UUID).
+
+**Kirim peta ke robot** — `GET /api/v1/maps/{id}/robot-package` (OPERATOR):
+`{mapId, robotMapId, format:"zip", encoding:"base64", payload}` berisi
+`map.yaml` + PGM (peta PNG ditolak 409). BFF `POST /api/ws/map-deploy
+{mapId, robotId}` (OPERATOR, CSRF, gate `ALLOW_ROBOT_MOTION`, robot harus
+online) mengambil paket itu dan mengirim `MAP_DATA`. Halaman Peta menunggu
+`ACK MAP_DATA RECEIVED` (30 dtk), mengirim `MAP_SELECTED {map_id}`, menunggu
+`ACK MAP_SELECTED SUCCESS` (120 dtk), baru menandai peta aktif di web
+(`POST /maps/{id}/activate`). SUCCESS = robot memuat peta, bukan bukti
+lokalisasi benar.
 
 ### 5b. Envelope ROBOT_COMMAND dari backend (kontrak robot-command.md)
 

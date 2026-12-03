@@ -53,7 +53,7 @@ public class SecurityConfiguration {
                         .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
                         .ignoringRequestMatchers("/webhooks/simrs/**", "/actuator/health", "/internal/robot-events",
-                                "/internal/robot-command-events", "/api/v1/hmi/device/**"))
+                                "/internal/robot-command-events", "/api/v1/hmi/device/**", "/api/v1/robot-maps/upload"))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/error").permitAll()
                         .requestMatchers(HttpMethod.GET, "/internal/robots/*/eligibility").permitAll()
@@ -65,6 +65,9 @@ public class SecurityConfiguration {
                         // Device routes are registered only when the feature is enabled. Each
                         // clinical method performs signed-session authentication itself.
                         .requestMatchers("/api/v1/hmi/device/**").permitAll()
+                        // Robot belum punya identitas perangkat; endpoint mati kecuali ROBOT_MAP_UPLOAD_ENABLED, token diperiksa di controller.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/robot-maps/upload").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/maps/*/robot-package").hasRole("OPERATOR")
                         .requestMatchers("/api/v1/users", "/api/v1/users/**", "/api/v1/activity-log").hasAnyRole("OPERATOR", "FARMASI")
                         .requestMatchers(HttpMethod.POST, "/api/v1/missions", "/api/v1/missions/manifest", "/api/v1/missions/*/cancel", "/api/v1/missions/schedules").hasRole("FARMASI")
                         .requestMatchers(HttpMethod.PUT, "/api/v1/missions/schedules/*").hasRole("FARMASI")

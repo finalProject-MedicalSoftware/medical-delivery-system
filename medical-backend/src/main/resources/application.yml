@@ -24,6 +24,10 @@ nevo:
     clinical-enabled: ${NEVO_HMI_CLINICAL_ENABLED:false}
     pickup-timeout-seconds: ${NEVO_HMI_PICKUP_TIMEOUT_SECONDS:15}
   storage-dir: ${NEVO_STORAGE_DIR:./data/uploads}
+  # Unggahan peta langsung dari robot (MAPPING_SAVE). Mati default; token opsional di header X-Robot-Upload-Token.
+  robot-map-upload:
+    enabled: ${ROBOT_MAP_UPLOAD_ENABLED:false}
+    token: ${ROBOT_MAP_UPLOAD_TOKEN:}
   robot:
     mode: ${ROBOT_MODE:sim}
     compartment-count: ${NEVO_COMPARTMENT_COUNT:6}

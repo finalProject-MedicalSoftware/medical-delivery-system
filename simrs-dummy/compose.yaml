@@ -84,6 +84,9 @@ services:
       # sim = robot simulasi bawaan; real = robot fisik lewat gateway (butuh ROBOT_MODE=real di simrs-dummy/.env)
       ROBOT_MODE: ${ROBOT_MODE:-sim}
       NEVO_HOME_BASE: ${NEVO_HOME_BASE:-}
+      # Unggahan peta dari robot (MAPPING_SAVE). Aktifkan hanya di jaringan uji; token opsional (header X-Robot-Upload-Token).
+      ROBOT_MAP_UPLOAD_ENABLED: ${ROBOT_MAP_UPLOAD_ENABLED:-false}
+      ROBOT_MAP_UPLOAD_TOKEN: ${ROBOT_MAP_UPLOAD_TOKEN:-}
     depends_on:
       medical-postgres:
         condition: service_healthy
@@ -92,7 +95,8 @@ services:
     user: "0:0"
     entrypoint: ["sh", "-c", "mkdir -p /app/data/uploads && chown 10001:999 /app/data/uploads && exec su -s /bin/sh appuser -c 'exec /opt/java/openjdk/bin/java -jar /app/app.jar'"]
     ports:
-      - "127.0.0.1:${MEDICAL_BACKEND_PORT:-8082}:8080"
+      # MEDICAL_BACKEND_BIND=0.0.0.0 agar robot bisa mengunggah peta (jaringan uji tepercaya saja).
+      - "${MEDICAL_BACKEND_BIND:-127.0.0.1}:${MEDICAL_BACKEND_PORT:-8082}:8080"
 
   # Dashboard web monitoring (Next.js + BFF proxy) — UI: launch point for the friend adjusting the UI.
   dashboard:
