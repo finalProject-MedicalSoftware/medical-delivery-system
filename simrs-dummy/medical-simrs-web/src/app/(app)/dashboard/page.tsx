@@ -1,10 +1,10 @@
 import prisma from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { FileText, Truck, Users } from "lucide-react";
+import { FileText, Users } from "lucide-react";
 import Link from "next/link";
 import { isLowStock } from "@/lib/clinical";
 import ActionButton from "@/components/ActionButton";
-import { acknowledgeNotCollectedAction } from "@/app/actions/delivery";
+import { acknowledgeNotCollectedAction } from "@/app/actions/not-collected";
 import { StatusBadge, PageHeader, btnPrimary, btnSecondary, cardCls } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
 async function getDashboardData() {
   const [
     prescriptionsByStatus,
+    approvedItemsCount,
     deliveriesByStatus,
     recentPrescriptions,
     recentDeliveries,
@@ -19,6 +20,7 @@ async function getDashboardData() {
     notCollected,
   ] = await Promise.all([
     prisma.prescription.groupBy({ by: ["status"], _count: true }),
+    prisma.prescriptionItem.count({ where: { verificationStatus: "APPROVED" } }),
     prisma.deliveryRequest.groupBy({ by: ["status"], _count: true }),
     prisma.prescription.findMany({
       take: 5,
@@ -52,6 +54,7 @@ async function getDashboardData() {
     notCollected,
     lowStock: activeMedicines.filter((m) => isLowStock(m.stock, m.minStock)),
     prescriptionsByStatus,
+    approvedItemsCount,
     deliveriesByStatus,
     recentPrescriptions,
     recentDeliveries,
@@ -81,7 +84,7 @@ export default async function DashboardPage() {
     { label: "Menunggu verifikasi", n: rx["SUBMITTED"] ?? 0, href: "/resep?filter=SUBMITTED" },
     { label: "Disiapkan", n: (rx["VERIFIED"] ?? 0) + (rx["PREPARING"] ?? 0), href: "/resep" },
     { label: "Siap kirim", n: rx["READY_FOR_DELIVERY"] ?? 0, href: "/resep?filter=READY_FOR_DELIVERY" },
-    { label: "Belum dikirim ke robot", n: del["DELIVERY_REQUESTED"] ?? 0, href: "/pengantaran" },
+    { label: "Menunggu penugasan NEVO", n: del["DELIVERY_REQUESTED"] ?? 0, href: "/pengantaran" },
     { label: "Di robot / perjalanan", n: (del["PENDING_INTEGRATION"] ?? 0) + (del["IN_TRANSIT"] ?? 0), href: "/pengantaran" },
     { label: "Tiba, menunggu serah terima", n: del["ARRIVED_AT_ROOM"] ?? 0, href: "/pengantaran" },
   ];
@@ -97,12 +100,6 @@ export default async function DashboardPage() {
               <Link href="/resep/baru" className={btnPrimary}>
                 <FileText className="h-4 w-4" />
                 Buat resep
-              </Link>
-            )}
-            {can("delivery:create") && (
-              <Link href="/pengantaran/baru" className={btnSecondary}>
-                <Truck className="h-4 w-4" />
-                Ajukan pengantaran
               </Link>
             )}
             {can("master:manage") && (

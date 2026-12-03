@@ -15,6 +15,8 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.image.BufferedImage;
 import java.io.*;
 import java.nio.file.*;
@@ -49,7 +51,8 @@ public class MapApi {
 
     private JsonNode parseYaml(byte[] b) throws IOException {
         if (b.length > 1024 * 1024) throw bad("YAML exceeds 1MB");
-        return yaml.readTree(b);
+        try { return yaml.readTree(b); }
+        catch (IOException ex) { throw bad("Malformed YAML"); }
     }
 
     private String sha(byte[] b) {
@@ -109,13 +112,15 @@ public class MapApi {
         byte[] y = file(config, Set.of(".yaml", ".yml"));
         byte[] img = file(image, Set.of(".pgm", ".png"));
         JsonNode root = parseYaml(y);
-
-        String expected = Path.of(root.path("image").asText("")).getFileName().toString();
-        if (expected.isBlank() || !expected.equalsIgnoreCase(image.getOriginalFilename())) {
+        if (root == null || !root.isObject()) throw bad("Invalid ROS map YAML");
+        String expected = root.path("image").asText("");
+        if (expected.isBlank() || expected.equals(".") || expected.equals("..")
+                || expected.contains("/") || expected.contains("\\") || expected.contains(":")
+                || !expected.equals(image.getOriginalFilename())) {
             throw bad("YAML image filename does not match upload");
         }
 
-        double res = root.path("resolution").asDouble(Double.NaN);
+        double res = root.path("resolution").isNumber() ? root.path("resolution").asDouble() : Double.NaN;
         JsonNode origin = root.path("origin");
         if (!Double.isFinite(res) || res <= 0 || !origin.isArray() || origin.size() != 3) {
             throw bad("Missing/invalid resolution or origin");
@@ -134,7 +139,22 @@ public class MapApi {
             if (!(img.length >= 8 && img[0] == (byte) 137 && img[1] == 80 && img[2] == 78 && img[3] == 71)) {
                 throw bad("Invalid PNG header");
             }
-            BufferedImage bImg = ImageIO.read(new ByteArrayInputStream(img));
+            BufferedImage bImg;
+            try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(img))) {
+                Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+                if (!readers.hasNext()) throw bad("Corrupted PNG image");
+                ImageReader reader = readers.next();
+                try {
+                    reader.setInput(input);
+                    int declaredWidth = reader.getWidth(0);
+                    int declaredHeight = reader.getHeight(0);
+                    if (declaredWidth <= 0 || declaredHeight <= 0
+                            || (long) declaredWidth * declaredHeight > 16_000_000L) throw bad("Image dimensions exceed limit");
+                    bImg = reader.read(0);
+                } finally { reader.dispose(); }
+            }
+            catch (ResponseStatusException ex) { throw ex; }
+            catch (IOException | RuntimeException ex) { throw bad("Corrupted PNG image"); }
             if (bImg == null) throw bad("Corrupted PNG image");
             width = bImg.getWidth();
             height = bImg.getHeight();
@@ -156,9 +176,22 @@ public class MapApi {
         }
 
         String frameId = root.path("frame_id").asText("map");
+        if (frameId.isBlank()) throw bad("Invalid frame_id");
         int negate = root.path("negate").asInt(0);
         double occupiedThresh = root.path("occupied_thresh").asDouble(0.65);
         double freeThresh = root.path("free_thresh").asDouble(0.25);
+        if ((root.has("negate") && (!root.path("negate").isIntegralNumber() || (negate != 0 && negate != 1)))
+                || (root.has("occupied_thresh") && !root.path("occupied_thresh").isNumber())
+                || (root.has("free_thresh") && !root.path("free_thresh").isNumber())
+                || !Double.isFinite(occupiedThresh) || !Double.isFinite(freeThresh)
+                || freeThresh < 0 || occupiedThresh > 1 || freeThresh >= occupiedThresh) {
+            throw bad("Invalid ROS occupancy thresholds or negate");
+        }
+        if ((root.has("width") && (!root.path("width").canConvertToInt() || root.path("width").asInt() != width))
+                || (root.has("height") && (!root.path("height").canConvertToInt() || root.path("height").asInt() != height))) {
+            throw bad("YAML image dimensions do not match upload");
+        }
+        if (width <= 0 || height <= 0 || (long) width * height > 16_000_000L) throw bad("Image dimensions exceed limit");
 
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("resolution", res);
@@ -171,6 +204,9 @@ public class MapApi {
         summary.put("negate", negate);
         summary.put("occupiedThresh", occupiedThresh);
         summary.put("freeThresh", freeThresh);
+        summary.put("imageChecksum", sha(img));
+        summary.put("webValidity", "WEB_VALID");
+        summary.put("robotArtifactStatus", name.endsWith(".pgm") ? "FORMAT_VALIDATED_ONLY" : "NOT_VALIDATED");
         summary.put("note", "Web visualization only; no ROS map deployment");
 
         Map<String, byte[]> filesToStore = new LinkedHashMap<>();
@@ -203,7 +239,7 @@ public class MapApi {
 
     @GetMapping("/maps/{id}/metadata")
     public Map<String, Object> metadata(@PathVariable UUID id) throws IOException {
-        var rows = db.queryForList("SELECT id, file_name, summary::text as summary_text, created_by, created_at, active FROM m_mapping_import WHERE id=? AND kind='ROS'", id);
+        var rows = db.queryForList("SELECT id, file_name, checksum, summary::text as summary_text, created_by, created_at, active FROM m_mapping_import WHERE id=? AND kind='ROS'", id);
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Map not found");
         var row = rows.get(0);
         JsonNode summary = json.readTree(row.get("summary_text").toString());
@@ -215,6 +251,11 @@ public class MapApi {
         res.put("width", summary.path("width").asInt(0));
         res.put("height", summary.path("height").asInt(0));
         res.put("frameId", summary.path("frameId").asText("map"));
+        res.put("yamlChecksum", row.get("checksum"));
+        res.put("imageChecksum", summary.path("imageChecksum").asText(null));
+        res.put("webValidity", summary.path("webValidity").asText("UNKNOWN"));
+        res.put("robotArtifactStatus", summary.path("robotArtifactStatus").asText("UNKNOWN"));
+        res.put("robotMapStatus", "ROBOT_MAP_UNKNOWN");
         res.put("active", row.get("active"));
         res.put("previewUrl", "/api/v1/maps/" + id + "/preview");
         res.put("createdAt", row.get("created_at"));
@@ -273,7 +314,8 @@ public class MapApi {
         db.update("UPDATE m_mapping_import SET active=false WHERE kind='ROS'");
         db.update("UPDATE m_mapping_import SET active=true WHERE id=?", id);
         db.update("INSERT INTO h_mapping_audit(actor,operation,mapping_id) VALUES (?,?,?)", user.getName(), "ACTIVATE_ROS_WEB_ONLY", id);
-        return Map.of("id", id, "active", true, "robotMapChanged", false);
+        return Map.of("id", id, "active", true, "robotMapChanged", false,
+                "webMapStatus", "WEB_ACTIVE", "robotMapStatus", "ROBOT_MAP_UNKNOWN");
     }
 
     @GetMapping("/maps/{mapId}/waypoints")

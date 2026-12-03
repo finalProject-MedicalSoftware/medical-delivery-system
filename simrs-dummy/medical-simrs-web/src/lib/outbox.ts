@@ -82,6 +82,8 @@ export interface OutboxInput {
   patientMrn?: string | null;
   // Username pelaku (manusia login) atau null untuk sistem/monitoring.
   actor?: string | null;
+  bedId?: string | null;
+  roomCode?: string | null;
 }
 
 /**
@@ -111,6 +113,8 @@ export async function enqueueOutbox(
     type === "HANDOVER_CONFIRMED"
       ? {
           patientMrn: input.patientMrn ?? null,
+          bedId: input.bedId ?? null,
+          roomCode: input.roomCode ?? null,
           ...(input.compartmentNo !== null && input.compartmentNo !== undefined
             ? { compartmentNo: input.compartmentNo }
             : {}),

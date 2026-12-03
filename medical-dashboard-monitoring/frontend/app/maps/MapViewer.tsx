@@ -4,6 +4,7 @@ import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { ZoomIn, ZoomOut, Maximize2, RotateCcw, Grid, Tag, Compass, Info, CheckCircle2 } from 'lucide-react';
 import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
+import { mapPixelIndex } from './map-pixel-index';
 
 export interface MapMetadata {
   id: string;
@@ -182,7 +183,8 @@ export default function MapViewer({
       const yaw = origin[2] || 0;
       const rosX = origin[0] + (dx * Math.cos(yaw) - dy * Math.sin(yaw));
       const rosY = origin[1] + (dx * Math.sin(yaw) + dy * Math.cos(yaw));
-      return { rosX, rosY, px: Math.round(imgPx), py: Math.round(imgPy) };
+      const pixel = mapPixelIndex(imgPx, imgPy, meta.width ?? 0, meta.height ?? 0);
+      return { rosX, rosY, pixel };
     },
     [meta, panX, panY, scale]
   );
@@ -494,7 +496,7 @@ export default function MapViewer({
 
     // Track cursor coordinates
     const ros = canvasToRosCoords(mouseX, mouseY);
-    setCursorPos({ x: ros.rosX, y: ros.rosY, px: ros.px, py: ros.py });
+    setCursorPos(ros.pixel ? { x: ros.rosX, y: ros.rosY, ...ros.pixel } : null);
 
     // Handle Pan drag
     if (isDraggingRef.current) {

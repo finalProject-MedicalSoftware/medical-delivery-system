@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { checkMonitoringToken } from "@/lib/monitoring";
-import { ITEMS_SELECT, mapItems } from "@/lib/delivery-items";
-import { MONITORING_ACTIVE_STATUSES, deliveryStatusLabel } from "@/lib/delivery-status";
+import { ITEMS_SELECT, ITEM_ROW_SELECT, deliveryItems } from "@/lib/delivery-items";
+import { ACTIVE_DELIVERY_STATUSES, deliveryStatusLabel } from "@/lib/delivery-status";
 import { hmiBrief } from "@/lib/hmi-brief";
 
 /**
@@ -25,13 +25,31 @@ export async function GET(req: NextRequest) {
     }
     limit = Math.min(parsed, 200);
   }
+  let after: { requestedAt: Date; id: string } | null = null;
+  const cursor = searchParams.get("cursor");
+  if (cursor) {
+    try {
+      const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+      if (typeof value.id !== "string" || typeof value.requestedAt !== "string" ||
+          Number.isNaN(Date.parse(value.requestedAt))) throw new Error("invalid cursor");
+      after = { id: value.id, requestedAt: new Date(value.requestedAt) };
+    } catch {
+      return Response.json({ error: "cursor tidak valid" }, { status: 400 });
+    }
+  }
 
   const { default: prisma } = await import("@/lib/prisma");
   const deliveries = await prisma.deliveryRequest.findMany({
-    where: { status: { in: MONITORING_ACTIVE_STATUSES } },
-    orderBy: { requestedAt: "desc" },
-    take: limit,
+    where: { status: { in: ACTIVE_DELIVERY_STATUSES },
+      prescriptionItem: { verificationStatus: "APPROVED" },
+      ...(after ? { OR: [
+        { requestedAt: { lt: after.requestedAt } },
+        { requestedAt: after.requestedAt, id: { lt: after.id } },
+      ] } : {}) },
+    orderBy: [{ requestedAt: "desc" }, { id: "desc" }],
+    take: limit + 1,
     include: {
+      prescriptionItem: { select: { id: true, verificationStatus: true, ...ITEM_ROW_SELECT } },
       room: { select: { roomCode: true, name: true } },
       prescription: {
         select: {
@@ -63,10 +81,16 @@ export async function GET(req: NextRequest) {
     },
   });
 
+  const page = deliveries.slice(0, limit);
+  const last = page.at(-1);
   return Response.json({
     generatedAt: new Date().toISOString(),
-    count: deliveries.length,
-    deliveries: deliveries.map((d) => {
+    count: page.length,
+    complete: deliveries.length <= limit,
+    nextCursor: deliveries.length > limit && last
+      ? Buffer.from(JSON.stringify({ requestedAt: last.requestedAt.toISOString(), id: last.id })).toString("base64url")
+      : null,
+    deliveries: page.map((d) => {
       const p = d.prescription.patient;
       return {
         id: d.id,
@@ -80,8 +104,14 @@ export async function GET(req: NextRequest) {
         // Alasan pengantaran robot (hanya untuk pasien tidak menular).
         robotReason: d.robotReason,
         priority: d.prescription.priority,
-        // Item obat yang harus diserahkan (nama, jumlah, aturan pakai).
-        items: mapItems(d.prescription.items),
+        // Item obat yang harus diserahkan (nama, jumlah, aturan pakai terstruktur untuk HMI).
+        items: deliveryItems(d),
+        prescriptionItemId: d.prescriptionItem!.id,
+        verificationStatus: d.prescriptionItem!.verificationStatus,
+        medicineName: d.prescriptionItem!.medicine.name,
+        medicine: d.prescriptionItem!.medicine,
+        quantity: d.prescriptionItem!.quantity,
+        instructions: d.prescriptionItem!.instructions,
         // doseTimes adalah metadata informasional resep, bukan penjadwalan otomatis.
         schedule: d.prescription.doseTimes.length > 0
           ? {

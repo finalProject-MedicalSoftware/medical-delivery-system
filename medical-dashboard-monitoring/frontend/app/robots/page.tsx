@@ -8,10 +8,13 @@
  * Tanpa useApp().request/telemetry — semua data live dari relay, bukan simulator backend.
  */
 import React, { useState, useEffect, useRef } from 'react';
+import Link from 'next/link';
 import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import { useLanguage } from '../components/LanguageProvider';
 import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Square } from 'lucide-react';
 import { useApp } from '../components/AppShell';
+import { countOnlineRobots } from '../lib/robot-roster';
+import { csrfHeaders } from '../lib/csrf';
 
 type RosterEntry = { robot_id: string; lastCode: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null };
 type Vec = { linear: number; angular: number };
@@ -37,7 +40,7 @@ function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
     d.device_authenticated === true ? (d.status || 'UNKNOWN') : 'UNKNOWN';
   if (f.code === 'READY' && typeof d.mode === 'string') next.mode = d.mode;
   if (f.code === 'MODE' && typeof d.mode === 'string') next.mode = d.mode;
-  if (f.code === 'ERROR') next.status = d.status || 'ERROR';
+  if (f.code === 'ERROR') next.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
   return [...list.filter((x) => x.robot_id !== id), next].sort((a, b) => a.robot_id.localeCompare(b.robot_id));
 }
 
@@ -50,6 +53,7 @@ export default function RobotsPage() {
   const [roster, setRoster] = useState<RosterEntry[]>([]);
   const [connected, setConnected] = useState(false);
   const [motionAllowed, setMotionAllowed] = useState(false); // dari server: ALLOW_ROBOT_MOTION (uji robot fisik yang diawasi)
+  const relayConnectedRef = useRef(false);
   const [streamError, setStreamError] = useState('');
   const [actionError, setActionError] = useState('');
   const [targetId, setTargetId] = useState('');
@@ -66,14 +70,14 @@ export default function RobotsPage() {
   useEffect(() => {
     const es = new EventSource('/api/ws/stream?channels=all');
     es.onopen = () => setStreamError('');
-    es.onerror = () => setConnected(false); // EventSource auto-reconnect sendiri.
+    es.onerror = () => { relayConnectedRef.current = false; setConnected(false); setRoster([]); }; // EventSource auto-reconnect sendiri.
     es.onmessage = (ev) => {
       let item: any;
       try { item = JSON.parse(ev.data); } catch { return; }
-      if (item?.type === 'SSE_INIT') { setConnected(item.relayConnected === true); setMotionAllowed(item.motionAllowed === true); setStreamError(''); }
-      else if (item?.type === 'SSE_RELAY') { setConnected(item.connected === true); setRoster(item.robots || []); }
-      else if (item?.type === 'SSE_ROSTER') setRoster(item.robots || []);
-      else if (item?.code && item.data?.robot_id) setRoster((cur) => applyFrame(cur, item));
+      if (item?.type === 'SSE_INIT') { relayConnectedRef.current = item.relayConnected === true; setConnected(relayConnectedRef.current); setMotionAllowed(item.motionAllowed === true); if (!relayConnectedRef.current) setRoster([]); setStreamError(''); }
+      else if (item?.type === 'SSE_RELAY') { relayConnectedRef.current = item.connected === true; setConnected(relayConnectedRef.current); setRoster(relayConnectedRef.current && Array.isArray(item.robots) ? item.robots : []); }
+      else if (item?.type === 'SSE_ROSTER') { if (relayConnectedRef.current) setRoster(Array.isArray(item.robots) ? item.robots : []); }
+      else if (item?.code && item.data?.robot_id) { if (relayConnectedRef.current) setRoster((cur) => applyFrame(cur, item)); }
       else if (item?.error) setStreamError(item.error);
     };
     return () => es.close();
@@ -96,7 +100,7 @@ export default function RobotsPage() {
       const payload = { code, data: robotId ? { ...data, robot_id: robotId } : data };
       const res = await fetch('/api/ws/command', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...csrfHeaders() },
         body: JSON.stringify(payload),
       });
       const body = await res.json().catch(() => ({}));
@@ -110,9 +114,9 @@ export default function RobotsPage() {
   // Manual movement needs affirmative relay, target, role and robot mode evidence.
   // An absent/unknown mode is intentionally treated as unsafe.
   // Gateway belum punya kredensial perangkat, jadi gerak hanya dibuka eksplisit lewat ALLOW_ROBOT_MOTION
-  // (uji robot fisik yang diawasi). Robot sendiri menerima TELEOP tanpa syarat mode, jadi bukti
-  // status/mode tidak diminta saat dibuka.
-  const canMove = motionAllowed && connected && !!target && ['ADMIN', 'FARMASI', 'OPERATOR'].includes(user?.role?.toUpperCase() || '');
+  // (uji robot fisik yang diawasi). Teleop teknis hanya OPERATOR (baseline peran §8). Robot TIFA menerima
+  // TELEOP tanpa syarat mode, jadi bukti status/mode tidak diminta saat dibuka.
+  const canMove = motionAllowed && connected && !!target && user?.role?.toUpperCase() === 'OPERATOR';
   const gate = useRef({ canMove, targetId, connected });
   gate.current = { canMove, targetId, connected };
 
@@ -220,7 +224,7 @@ export default function RobotsPage() {
         : 'status-warning';
 
   const avgBattery = roster.reduce((sum, r) => sum + Number(r.battery ?? 0), 0) / Math.max(roster.length, 1);
-  const onlineCount = roster.filter((r) => r.status !== 'ERROR' && r.status !== 'OFFLINE').length;
+  const onlineCount = countOnlineRobots(connected, roster);
   const pos = target?.position && Number.isFinite(Number(target.position?.x)) ? target.position : null;
 
   // Tombol hold: pointerdown mulai, lepas/batal/keluar area = stop (via removeVec).
@@ -245,6 +249,10 @@ export default function RobotsPage() {
   return (
     <div className="robots-page space-y-5">
       <PageHeading title={t.title} description={t.subtitle} actions={<span className={`status-pill ${statusClass(target?.status || '')}`}>{target?.mode ? `${target.mode} · ` : ''}{target?.status || dict.common.unknown}</span>} />
+      <nav aria-label="Halaman teknis robot" className="flex flex-wrap gap-3 text-sm">
+        <Link href="/robots/registry" className="text-accent hover:underline">Registri Robot</Link>
+        <Link href="/tracking" className="text-accent hover:underline">Status teknis robot</Link>
+      </nav>
       <section className="glass-panel robots-workspace p-4 md:p-5">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">

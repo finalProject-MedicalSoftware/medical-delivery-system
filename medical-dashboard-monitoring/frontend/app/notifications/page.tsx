@@ -16,9 +16,11 @@ type EventRow = {
   missionId?: number;
   progress?: number;
 };
+type AuditRow = { id: string; actor: string; action: string; target_type: string | null;
+  target_id: string | null; outcome: string; occurred_at: string };
 
 export default function NotificationsPage() {
-  const { wsConnected, missionEvents } = useApp();
+  const { wsConnected, missionEvents, request } = useApp();
   const { dict } = useLanguage();
   const t = dict.notifications;
   const tc = dict.common;
@@ -27,6 +29,14 @@ export default function NotificationsPage() {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const seq = useRef(0);
   const [search, setSearch] = useState('');
+  const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
+  const [auditError, setAuditError] = useState('');
+
+  useEffect(() => {
+    request('activity-log?limit=100').then((result: AuditRow[]) => {
+      setAuditRows(Array.isArray(result) ? result : []);
+    }).catch((error: unknown) => setAuditError(error instanceof Error ? error.message : 'Log tidak tersedia'));
+  }, [request]);
 
   useEffect(() => {
     setRows(missionEvents.map((event) => ({
@@ -60,10 +70,24 @@ export default function NotificationsPage() {
     </div>
     <section className="glass-panel p-6">
       <div className="flex justify-between flex-wrap items-center gap-4 mb-5"><h2 className="section-title">{t.title}</h2><label className="relative"><span className="sr-only">{tc.search}</span><Search size={17} className="absolute left-3 top-1/2 -translate-y-1/2 txt-sec" /><input value={search} onChange={e => setSearch(e.target.value)} placeholder={tc.search} className="input-field !pl-10" /></label></div>
-      <p className="text-xs txt-sec mb-4">{`Menampilkan ${rows.length} event misi yang diterima selama sesi ini. Riwayat permanen tidak tersedia.`}</p>
+      <p className="text-xs txt-sec mb-4">{`Menampilkan ${rows.length} event misi yang diterima selama sesi ini. Audit akses tersimpan ditampilkan di bawah.`}</p>
       {visible.length === 0 ? <EmptyState title={t.noEvents} description="Belum ada event misi yang cocok pada sesi ini." icon={Radio} /> : <div className="overflow-x-auto"><table className="w-full text-left" aria-label={t.title}><thead><tr><th className="p-3">{dict.missions.eventsTime}</th><th className="p-3">Kategori</th><th className="p-3">{dict.missions.eventsMessage}</th><th className="p-3">{tc.status}</th><th className="p-3">{tc.actions}</th></tr></thead><tbody className="divide-y divide-border-base">
         {visible.map(r => <tr key={r.key}><td className="p-3 whitespace-nowrap font-mono">{r.time}</td><td className="p-3">Misi</td><td className="p-3"><p className="font-medium">{r.message}</p>{r.missionId != null && <p className="text-xs txt-sec">Misi #{r.missionId}{r.progress != null ? ' · ' + r.progress + '%' : ''}</p>}</td><td className="p-3"><span className={`status-pill ${statusPillClass(r.status)}`}>{r.status}</span></td><td className="p-3">{r.missionId != null ? <Link href={`/missions/${r.missionId}`} className="text-accent font-semibold">{dict.missions.viewDetail}</Link> : '—'}</td></tr>)}
       </tbody></table></div>}
+    </section>
+    <section className="glass-panel p-6">
+      <h2 className="section-title">Log aktivitas tersimpan</h2>
+      <p className="text-xs txt-sec my-3">Aksi akun, konfigurasi sensitif, dan jadwal misi; maksimal 100 catatan terbaru.</p>
+      {auditError && <p role="alert" className="text-error">{auditError}</p>}
+      <div className="overflow-x-auto"><table className="w-full text-left" aria-label="Log aktivitas tersimpan">
+        <thead><tr><th className="p-3">Waktu</th><th className="p-3">Pengguna</th><th className="p-3">Aksi</th><th className="p-3">Target</th><th className="p-3">Hasil</th></tr></thead>
+        <tbody className="divide-y divide-border-base">{auditRows.map(row => <tr key={row.id}>
+          <td className="p-3 whitespace-nowrap">{new Date(row.occurred_at).toLocaleString()}</td>
+          <td className="p-3">{row.actor}</td><td className="p-3">{row.action}</td>
+          <td className="p-3">{row.target_type ?? '—'} {row.target_id ?? ''}</td><td className="p-3">{row.outcome}</td>
+        </tr>)}</tbody>
+      </table></div>
+      {!auditError && auditRows.length === 0 && <p className="txt-sec text-sm">Belum ada audit akses tersimpan.</p>}
     </section>
   </div>;
 }

@@ -125,7 +125,7 @@ public class RobotRegistryApi {
         Map<String,Object> out = new LinkedHashMap<>();
         String id = (String)row.get("robot_id");
         out.put("robotId",id); out.put("name",row.get("name")); out.put("model",row.get("model"));
-        if (auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"))) out.put("deviceCode",row.get("device_code"));
+        if (auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OPERATOR"))) out.put("deviceCode",row.get("device_code"));
         out.put("internalIp",row.get("internal_ip")); out.put("ssid",row.get("ssid"));
         out.put("registrationStatus",row.get("registration_status"));
         out.put("connectionStatus",connections.getOrDefault(id,"UNKNOWN"));

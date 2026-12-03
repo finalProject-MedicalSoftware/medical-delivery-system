@@ -11,6 +11,8 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.context.annotation.DependsOn;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -18,6 +20,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.io.InputStream;
 import java.time.Duration;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.*;
 import java.net.URLEncoder;
@@ -41,20 +44,32 @@ public class SimrsClientService {
 
     private final SimrsProperties properties;
     private final JdbcTemplate db;
+    private final TransactionTemplate transactions;
     private final HttpClient httpClient;
     private final SimrsDestinationPolicy destinationPolicy;
     private final ObjectMapper json = new ObjectMapper();
     private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
+    private Clock clock = Clock.systemUTC();
     private volatile Instant lastSyncTime;
     private volatile String lastSyncStatus = "NOT_SYNCED";
     private volatile String cachedMappingYaml;
     private volatile Instant lastSnapshotCursor;
     private volatile List<Map<String, Object>> cachedActiveDeliveries = List.of();
+    private volatile Instant mappingSuccessAt;
+    private volatile Instant snapshotSuccessAt;
+    private volatile Instant deliveriesSuccessAt;
+    private volatile String mappingSourceId;
+    private volatile String snapshotSourceId;
+    private volatile String deliveriesSourceId;
+    private volatile boolean deliveriesComplete;
+    private volatile long configurationGeneration;
 
     @Autowired
-    public SimrsClientService(SimrsProperties properties, JdbcTemplate db, SimrsDestinationPolicy destinationPolicy) {
+    public SimrsClientService(SimrsProperties properties, JdbcTemplate db, SimrsDestinationPolicy destinationPolicy,
+                              PlatformTransactionManager transactionManager) {
         this.properties = properties;
         this.db = db;
+        this.transactions = new TransactionTemplate(transactionManager);
         this.destinationPolicy = destinationPolicy;
         properties.captureBootstrapBaseUrl();
         this.httpClient = HttpClient.newBuilder()
@@ -78,6 +93,7 @@ public class SimrsClientService {
         this.properties.setAllowPrivateNetworks(true);
         this.properties.captureBootstrapBaseUrl();
         this.db = null;
+        this.transactions = null;
         this.destinationPolicy = new SimrsDestinationPolicy(this.properties);
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER).build();
     }
@@ -104,8 +120,10 @@ public class SimrsClientService {
             String body = getText(MAPPING, "application/yaml");
             JsonNode root = yaml.readTree(body);
             validateLiveMapping(root);
-            cachedMappingYaml = body;
             if (db != null) upsertLiveDirectory(root);
+            cachedMappingYaml = body;
+            mappingSuccessAt = Instant.now();
+            mappingSourceId = sourceId();
             mappingOk = true;
         } catch (HttpStatusException ex) {
             failure = classify(ex.statusCode); httpStatus = ex.statusCode;
@@ -116,10 +134,12 @@ public class SimrsClientService {
         }
         try {
             String since = lastSnapshotCursor == null ? null : lastSnapshotCursor.toString();
-            JsonNode snapshot = getSnapshot(since, 200);
+            JsonNode snapshot = readCompleteSnapshot(since);
             validateSnapshot(snapshot);
             saveSnapshot(snapshot);
-            lastSnapshotCursor = Instant.now();
+            lastSnapshotCursor = Instant.parse(snapshot.path("generatedAt").asText());
+            snapshotSuccessAt = Instant.now();
+            snapshotSourceId = sourceId();
             snapshotOk = true;
         } catch (HttpStatusException ex) {
             if (failure == null || "DISCONNECTED".equals(failure)) failure = classify(ex.statusCode);
@@ -130,9 +150,11 @@ public class SimrsClientService {
             log.warn("SIMRS snapshot poll failed: {}", safeMessage(ex));
         }
         try {
-            JsonNode active = getJson(ACTIVE + "?limit=200");
-            List<Map<String, Object>> deliveries = parseDeliveries(active);
+            List<Map<String, Object>> deliveries = readAllActiveDeliveries();
             saveActiveDeliveries(deliveries);
+            deliveriesSuccessAt = Instant.now();
+            deliveriesSourceId = sourceId();
+            deliveriesComplete = true;
             deliveriesOk = true;
         } catch (HttpStatusException ex) {
             if (failure == null || "DISCONNECTED".equals(failure)) failure = classify(ex.statusCode);
@@ -163,9 +185,11 @@ public class SimrsClientService {
             String body = getText(MAPPING, "application/yaml");
             JsonNode root = yaml.readTree(body);
             validateLiveMapping(root);
-            cachedMappingYaml = body;
             if (db != null) upsertLiveDirectory(root);
+            cachedMappingYaml = body;
+            mappingSuccessAt = Instant.now();
             lastSyncTime = Instant.now();
+            mappingSourceId = sourceId();
             lastSyncStatus = "CONNECTED";
             saveState(lastSyncStatus, 200, null);
             return Map.of("status", "CONNECTED", "source", "SIMRS_LIVE", "lastSyncTime", lastSyncTime.toString(), "wards", root.path("wards").size(), "rooms", countRooms(root));
@@ -204,6 +228,9 @@ public class SimrsClientService {
     }
 
     public synchronized void configurationChanged() {
+        configurationGeneration++;
+        lastSnapshotCursor = null;
+        deliveriesComplete = false;
         lastSyncStatus = "NOT_SYNCED";
         lastSyncTime = null;
         pollAll();
@@ -213,6 +240,58 @@ public class SimrsClientService {
         if (!root.isObject() || !root.path("patients").isArray() || !root.path("deliveries").isArray() || !root.path("rooms").isArray()) {
             throw new IllegalArgumentException("Snapshot SIMRS tidak sesuai kontrak");
         }
+        try { Instant.parse(root.path("generatedAt").asText()); }
+        catch (Exception ex) { throw new IllegalArgumentException("Timestamp snapshot SIMRS tidak valid"); }
+    }
+
+    private JsonNode readCompleteSnapshot(String since) {
+        com.fasterxml.jackson.databind.node.ObjectNode combined = json.createObjectNode();
+        com.fasterxml.jackson.databind.node.ArrayNode patients = combined.putArray("patients");
+        com.fasterxml.jackson.databind.node.ArrayNode deliveries = combined.putArray("deliveries");
+        Set<String> cursors = new HashSet<>();
+        Set<String> patientIds = new HashSet<>();
+        Set<String> deliveryIds = new HashSet<>();
+        String cursor = null;
+        String generatedAt = null;
+        for (int page = 0; page < 1000; page++) {
+            String path = SNAPSHOT + "?limit=200" + (cursor == null ?
+                    "&since=" + URLEncoder.encode(since == null ? Instant.EPOCH.toString() : since, StandardCharsets.UTF_8) :
+                    "&cursor=" + URLEncoder.encode(cursor, StandardCharsets.UTF_8));
+            JsonNode body = getJson(path);
+            validateSnapshot(body);
+            String watermark = body.path("generatedAt").asText();
+            if (generatedAt != null && !generatedAt.equals(watermark))
+                throw new IllegalStateException("Watermark snapshot berubah antarhalaman");
+            generatedAt = watermark;
+            for (JsonNode item : body.path("patients")) {
+                String id = item.path("id").asText("");
+                if (id.isBlank() || !patientIds.add(id)) throw new IllegalStateException("Pasien snapshot duplikat/tanpa ID");
+                patients.add(item);
+            }
+            for (JsonNode item : body.path("deliveries")) {
+                String id = item.path("id").asText("");
+                if (id.isBlank() || !deliveryIds.add(id)) throw new IllegalStateException("Delivery snapshot duplikat/tanpa ID");
+                deliveries.add(item);
+            }
+            combined.set("rooms", body.path("rooms"));
+            JsonNode next = body.path("nextCursor");
+            if (next.isMissingNode()) {
+                if (body.path("patients").size() == 200 || body.path("deliveries").size() == 200)
+                    throw new IllegalStateException("Snapshot legacy belum lengkap");
+                combined.put("generatedAt", generatedAt);
+                return combined;
+            }
+            if (next.isNull()) {
+                if (body.has("complete") && !body.path("complete").asBoolean(false))
+                    throw new IllegalStateException("Snapshot belum lengkap");
+                combined.put("generatedAt", generatedAt);
+                return combined;
+            }
+            if (!next.isTextual() || next.asText().isBlank() || !cursors.add(next.asText()))
+                throw new IllegalStateException("Cursor snapshot tidak valid");
+            cursor = next.asText();
+        }
+        throw new IllegalStateException("Snapshot melebihi batas halaman aman");
     }
 
     private List<Map<String, Object>> parseDeliveries(JsonNode root) {
@@ -236,6 +315,35 @@ public class SimrsClientService {
             result.add(delivery);
         }
         return result;
+    }
+
+    /** Fetch every keyset page before replacing the atomic delivery cache. */
+    private List<Map<String, Object>> readAllActiveDeliveries() {
+        List<Map<String, Object>> all = new ArrayList<>();
+        Set<String> cursors = new HashSet<>();
+        String cursor = null;
+        for (int page = 0; page < 1000; page++) {
+            String path = ACTIVE + "?limit=200" + (cursor == null ? "" :
+                    "&cursor=" + URLEncoder.encode(cursor, StandardCharsets.UTF_8));
+            JsonNode body = getJson(path);
+            List<Map<String, Object>> items = parseDeliveries(body);
+            all.addAll(items);
+            JsonNode next = body.path("nextCursor");
+            if (next.isMissingNode()) {
+                // A legacy endpoint cannot prove completeness when a page fills the limit.
+                if (items.size() == 200) throw new IllegalStateException("Active deliveries belum lengkap");
+                return all;
+            }
+            if (next.isNull()) {
+                if (body.has("complete") && !body.path("complete").asBoolean(false))
+                    throw new IllegalStateException("Active deliveries belum lengkap");
+                return all;
+            }
+            if (!next.isTextual() || next.asText().isBlank() || !cursors.add(next.asText()) || items.isEmpty())
+                throw new IllegalStateException("Cursor active deliveries tidak valid");
+            cursor = next.asText();
+        }
+        throw new IllegalStateException("Active deliveries melebihi batas halaman aman");
     }
 
     private static void copyIfPresent(Map<String, Object> target, String key, JsonNode source, String field) {
@@ -263,7 +371,7 @@ public class SimrsClientService {
     }
 
     private void saveSnapshot(JsonNode snapshot) {
-        if (db != null) db.update("INSERT INTO t_simrs_snapshot_cache(id,payload,last_seen_at) VALUES(true,CAST(? AS jsonb),now()) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,last_seen_at=excluded.last_seen_at", snapshot.toString());
+        if (db != null) transactions.executeWithoutResult(ignored -> db.update("INSERT INTO t_simrs_snapshot_cache(id,payload,last_seen_at) VALUES(true,CAST(? AS jsonb),now()) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,last_seen_at=excluded.last_seen_at", snapshot.toString()));
     }
 
     private void saveActiveDeliveries(List<Map<String, Object>> deliveries) throws Exception {
@@ -273,12 +381,17 @@ public class SimrsClientService {
             if (code.isBlank() || !seen.add(code)) throw new IllegalArgumentException("requestCode active delivery kosong/duplikat");
         }
         if (db == null) { cachedActiveDeliveries = List.copyOf(deliveries); return; }
+        Map<String, String> serialized = new LinkedHashMap<>();
         for (Map<String, Object> delivery : deliveries) {
             String code = Objects.toString(delivery.get("requestCode"), "");
-            db.update("INSERT INTO t_simrs_active_delivery_cache(request_code,payload,last_seen_at) VALUES(?,CAST(? AS jsonb),now()) ON CONFLICT(request_code) DO UPDATE SET payload=excluded.payload,last_seen_at=excluded.last_seen_at", code, json.writeValueAsString(delivery));
+            serialized.put(code, json.writeValueAsString(delivery));
         }
-        if (seen.isEmpty()) db.update("DELETE FROM t_simrs_active_delivery_cache");
-        else db.update("DELETE FROM t_simrs_active_delivery_cache WHERE request_code NOT IN (" + String.join(",", Collections.nCopies(seen.size(), "?")) + ")", seen.toArray());
+        transactions.executeWithoutResult(ignored -> {
+            for (Map.Entry<String, String> entry : serialized.entrySet())
+                db.update("INSERT INTO t_simrs_active_delivery_cache(request_code,payload,last_seen_at) VALUES(?,CAST(? AS jsonb),now()) ON CONFLICT(request_code) DO UPDATE SET payload=excluded.payload,last_seen_at=excluded.last_seen_at", entry.getKey(), entry.getValue());
+            if (seen.isEmpty()) db.update("DELETE FROM t_simrs_active_delivery_cache");
+            else db.update("DELETE FROM t_simrs_active_delivery_cache WHERE request_code NOT IN (" + String.join(",", Collections.nCopies(seen.size(), "?")) + ")", seen.toArray());
+        });
         cachedActiveDeliveries = List.copyOf(deliveries);
     }
 
@@ -294,7 +407,20 @@ public class SimrsClientService {
 
     private int countRooms(JsonNode root) { int count = 0; for (JsonNode ward : root.path("wards")) count += ward.path("rooms").size(); return count; }
 
+    void setClockForTest(Clock clock) { this.clock = Objects.requireNonNull(clock); }
+
+    boolean isFresh(Instant successAt) {
+        if (successAt == null) return false;
+        long ttl = properties.getStaleTtlSeconds() > 0 ? properties.getStaleTtlSeconds()
+                : Math.max(1L, properties.getPollIntervalMillis() / 1000L) * 2;
+        return !clock.instant().isAfter(successAt.plusSeconds(ttl));
+    }
+
     private void upsertLiveDirectory(JsonNode root) {
+        transactions.executeWithoutResult(ignored -> persistLiveDirectory(root));
+    }
+
+    private void persistLiveDirectory(JsonNode root) {
         Set<String> seen = new HashSet<>();
         for (JsonNode ward : root.path("wards")) for (JsonNode room : ward.path("rooms")) {
             String code = room.path("roomCode").asText(); seen.add(code);
@@ -313,7 +439,7 @@ public class SimrsClientService {
 
     public List<Map<String, Object>> getLiveRooms() {
         if (db == null) return List.of();
-        String source = db.query("SELECT status FROM m_simrs_integration_state WHERE id=true", rs -> rs.next() && "CONNECTED".equals(rs.getString("status"))) ? "SIMRS Live" : "Cached / Stale";
+        String source = isFresh(mappingSuccessAt) ? "SIMRS Live" : "Cached / Stale";
         List<Map<String, Object>> rooms = db.query("SELECT r.room_code,r.room_name,r.ward_code,r.ward_name,r.floor,r.beds,r.last_seen_at," +
                 "(SELECT count(*) FROM m_waypoint w JOIN m_mapping_import m ON m.id=w.map_id AND m.kind='ROS' AND m.active=true WHERE w.room_code=r.room_code AND w.enabled=true) AS waypoint_count " +
                 "FROM m_simrs_room_directory r WHERE r.available=true ORDER BY r.ward_code,r.room_code", (rs, n) -> {
@@ -350,6 +476,11 @@ public class SimrsClientService {
         result.put("host", safeHost(properties.getBaseUrl()));
         result.put("lastSyncTime", lastSyncTime == null ? null : lastSyncTime.toString());
         result.put("lastSyncStatus", lastSyncStatus);
+        result.put("mappingFreshness", isFresh(mappingSuccessAt) ? "FRESH" : mappingSuccessAt == null ? "UNKNOWN" : "STALE");
+        result.put("snapshotFreshness", isFresh(snapshotSuccessAt) ? "FRESH" : snapshotSuccessAt == null ? "UNKNOWN" : "STALE");
+        result.put("deliveriesFreshness", isFresh(deliveriesSuccessAt) ? "FRESH" : deliveriesSuccessAt == null ? "UNKNOWN" : "STALE");
+        result.put("deliveriesComplete", deliveriesComplete && Objects.equals(deliveriesSourceId, sourceId()));
+        result.put("sourceId", sourceId());
 
         if (!properties.isEnabled()) {
             result.put("mode", "OFFLINE");
@@ -366,10 +497,13 @@ public class SimrsClientService {
         String status = lastSyncStatus;
         result.put("lastSyncTime", lastSyncTime == null ? null : lastSyncTime.toString());
         result.put("lastSyncStatus", lastSyncStatus);
-        result.put("source", "CONNECTED".equals(status) ? "SIMRS_LIVE" : (cachedMappingYaml == null ? "NONE" : "CACHED"));
-        result.put("mode", "CONNECTED".equals(status) ? "LIVE_READ_ONLY" : status);
-        result.put("code", status);
-        if (!"CONNECTED".equals(status)) result.put("message", status.equals("AUTH_ERROR") ? "Token SIMRS ditolak oleh endpoint." : "SIMRS belum sepenuhnya tersinkron; cache dipertahankan.");
+        boolean allFresh = isFresh(mappingSuccessAt) && isFresh(snapshotSuccessAt) && isFresh(deliveriesSuccessAt) &&
+                Objects.equals(mappingSourceId, sourceId()) && Objects.equals(snapshotSourceId, sourceId()) &&
+                Objects.equals(deliveriesSourceId, sourceId()) && deliveriesComplete;
+        result.put("source", allFresh && "CONNECTED".equals(status) ? "SIMRS_LIVE" : (cachedMappingYaml == null ? "NONE" : "CACHED"));
+        result.put("mode", allFresh && "CONNECTED".equals(status) ? "LIVE_READ_ONLY" : "CONNECTED".equals(status) ? "STALE" : status);
+        result.put("code", "CONNECTED".equals(status) && !allFresh ? "STALE" : status);
+        if (!"CONNECTED".equals(status) || !allFresh) result.put("message", status.equals("AUTH_ERROR") ? "Token SIMRS ditolak oleh endpoint." : "SIMRS belum sepenuhnya tersinkron; cache dipertahankan.");
         return result;
     }
 
@@ -385,6 +519,16 @@ public class SimrsClientService {
         return getJson(SNAPSHOT + query);
     }
     public JsonNode getPatient(String mrn) { return getJson(PATIENT + URLEncoder.encode(mrn, StandardCharsets.UTF_8)); }
+    /** Signed SIMRS wristband integrity/placement only; not physical delivery evidence. */
+    public JsonNode verifyWristband(String mrn, String scanUrl) {
+        try {
+            String body = json.writeValueAsString(Map.of("mrn", mrn, "scanUrl", scanUrl));
+            return json.readTree(request("POST", "/api/v1/monitoring/verify-wristband", body, "application/json").body());
+        } catch (HttpStatusException ex) {
+            if (ex.statusCode == 403 || ex.statusCode == 409) return json.createObjectNode().put("valid", false);
+            throw new IllegalStateException("Verifikasi gelang SIMRS tidak tersedia", ex);
+        } catch (Exception ex) { throw new IllegalStateException("Verifikasi gelang SIMRS tidak tersedia", ex); }
+    }
     public JsonNode getPatients(String query, String cursor, int limit) {
         StringBuilder path = new StringBuilder(PATIENTS).append("?deliveryReady=true&limit=").append(Math.max(1, Math.min(limit, 100)));
         if (query != null && !query.isBlank()) path.append("&query=").append(URLEncoder.encode(query.trim(), StandardCharsets.UTF_8));
@@ -404,6 +548,7 @@ public class SimrsClientService {
     }
 
     public List<Map<String, Object>> getActiveDeliveries() {
+        if (!deliveriesComplete || !Objects.equals(deliveriesSourceId, sourceId())) return List.of();
         if (db == null) return cachedActiveDeliveries;
         return db.query("SELECT payload::text FROM t_simrs_active_delivery_cache ORDER BY last_seen_at DESC", (rs, n) -> {
             try { return json.convertValue(json.readTree(rs.getString(1)), Map.class); }
@@ -440,19 +585,28 @@ public class SimrsClientService {
                 if (idempotencyKey != null) body.put("idempotencyKey", idempotencyKey);
                 SimrsResponse response = send("POST", DELIVERY_STATUS, json.writeValueAsString(body), "application/json");
                 int code = response.statusCode();
+                if (code >= 400 && code < 500 && code != 429) {
+                    log.warn("POST delivery-status ditolak: HTTP {} (tidak diretry, requestCode={})", code, requestCode);
+                    throw new SimrsWriteRejectedException(code);
+                }
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("httpStatus", code);
                 result.put("attempts", attempt);
-                if (!response.body().isBlank()) result.putAll(json.convertValue(json.readTree(response.body()), Map.class));
-                if (code < 300) return result;
+                if (code >= 200 && code < 300 && !response.body().isBlank())
+                    result.putAll(json.convertValue(json.readTree(response.body()), Map.class));
+                if (code >= 200 && code < 300) {
+                    if (!Boolean.TRUE.equals(result.get("success")))
+                        throw new IllegalStateException("Respons sukses SIMRS tidak sesuai kontrak");
+                    return result;
+                }
                 if (code == 429 || code >= 500) {
                     log.warn("POST delivery-status gagal (attempt {}/{}): HTTP {} (retryable, requestCode={})", attempt, max, code, requestCode);
                     last = new IllegalStateException("SIMRS mengembalikan HTTP " + code + " setelah " + attempt + " percobaan");
                     continue;
                 }
-                log.warn("POST delivery-status ditolak: HTTP {} (tidak diretry, requestCode={})", code, requestCode);
-                return result;
-            } catch (IllegalStateException ex) { throw ex; }
+                throw new SimrsWriteRejectedException(code);
+            } catch (SimrsWriteRejectedException ex) { throw ex; }
+            catch (IllegalStateException ex) { throw ex; }
             catch (Exception ex) {
                 log.warn("POST delivery-status gagal (attempt {}/{}): {}", attempt, max, safeMessage(ex));
                 last = new IllegalStateException("Gagal mengirim status SIMRS: " + safeMessage(ex), ex);
@@ -516,6 +670,7 @@ public class SimrsClientService {
     }
     private static boolean blank(String value) { return value == null || value.isBlank(); }
     private static String safeHost(String raw) { try { return raw == null || raw.isBlank() ? null : URI.create(raw).getHost(); } catch (Exception e) { return null; } }
+    private String sourceId() { return sha256(properties.normalizedBaseUrl() + ":" + configurationGeneration); }
     private static String safeMessage(Exception ex) { return ex.getClass().getSimpleName(); }
 
     private static final class HttpStatusException extends RuntimeException {
@@ -524,5 +679,12 @@ public class SimrsClientService {
     }
 
     private record SimrsResponse(int statusCode, String body) { }
+
+    /** Safe status-only error: never returns the remote body or credentials to API clients. */
+    public static final class SimrsWriteRejectedException extends RuntimeException {
+        private final int statusCode;
+        SimrsWriteRejectedException(int statusCode) { super("SIMRS menolak pembaruan status (HTTP " + statusCode + ")"); this.statusCode = statusCode; }
+        public int statusCode() { return statusCode; }
+    }
 
 }

@@ -11,6 +11,8 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { PageHeading } from '../../components/NevoUI';
 import { useApp } from '../../components/AppShell';
+import { csrfHeaders } from '../../lib/csrf';
+import { stepUp } from '../../lib/step-up';
 import { Save, Settings } from 'lucide-react';
 import { PairingPanel } from './PairingPanel';
 
@@ -28,17 +30,18 @@ type SessionView = {
 };
 
 export default function SettingsPage() {
-  const { user } = useApp();
-  const isAdmin = user?.role?.toUpperCase() === 'ADMIN';
+  const { user, request } = useApp();
+  const canManage = ['OPERATOR', 'FARMASI'].includes(user?.role?.toUpperCase() || '');
   const [view, setView] = useState<SessionView | null>(null);
   const [draft, setDraft] = useState<Endpoints & { wsToken: string }>({ simrsUrl: '', wsUrl: '', wsToken: '' });
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const post = async (body: Record<string, unknown>) => {
+    await stepUp(request, 'WS_SESSION');
     const res = await fetch('/api/ws/session', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...csrfHeaders() },
       body: JSON.stringify(body),
     });
     const data: Record<string, string> = await res.json();
@@ -53,15 +56,15 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!canManage) return;
     fetch('/api/ws/session', { cache: 'no-store' })
       .then((res) => res.json())
       .then((data) => { if (data.error) throw new Error(data.error); applyView(data as SessionView); })
       .catch((error) => setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Unable to load connection settings.' }));
-  }, [isAdmin]);
+  }, [canManage]);
 
   const save = async () => {
-    if (!isAdmin) return;
+    if (!canManage) return;
     setSaving(true);
     setMessage(null);
     try {
@@ -75,7 +78,7 @@ export default function SettingsPage() {
   };
 
   const toggleRelay = async () => {
-    if (!isAdmin || !view) return;
+    if (!canManage || !view) return;
     setSaving(true);
     setMessage(null);
     try {
@@ -89,9 +92,9 @@ export default function SettingsPage() {
     }
   };
 
-  if (!isAdmin) return (
+  if (!canManage) return (
     <div className="max-w-3xl mx-auto space-y-5">
-      <PageHeading title="Akses ditolak" description="Pengaturan sistem hanya dapat diakses oleh administrator." actions={<Link href="/settings" className="btn-secondary">Kembali ke Pengaturan</Link>} />
+      <PageHeading title="Akses ditolak" description="Pengaturan sistem hanya tersedia bagi pengguna yang sudah login." actions={<Link href="/settings" className="btn-secondary">Kembali ke Pengaturan</Link>} />
       <section role="alert" className="glass-panel p-6 text-sm txt-sec">Akun ini tidak memiliki izin untuk mengubah konfigurasi sistem.</section>
     </div>
   );

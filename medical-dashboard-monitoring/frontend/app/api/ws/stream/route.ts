@@ -68,7 +68,10 @@ export async function GET(req: NextRequest) {
       // Burst awal: roster cache (READY/POSITION/BATTERY terakhir) agar UI
       // tidak menunggu uplink robot berikutnya.
       send(JSON.stringify({ type: 'SSE_ROSTER', robots: rosterSnapshot() }));
-      pingTimer = setInterval(() => send(': ping'), 15000);
+      pingTimer = setInterval(() => {
+        send(': ping');
+        send(JSON.stringify({ type: 'SSE_ROSTER', robots: relayRegistered() ? rosterSnapshot() : [] }));
+      }, 15000);
       req.signal.addEventListener('abort', () => {
         clearInterval(pingTimer);
         removeSubscriber(sseId);

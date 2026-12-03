@@ -85,26 +85,3 @@ export const createPrescriptionSchema = z
     message: "Interval hari wajib diisi bila mode INTERVAL",
     path: ["intervalDays"],
   });
-
-export const verifyPrescriptionSchema = z.object({
-  action: z.enum(["VERIFY", "REJECT"]),
-  rejectionReason: z.string().optional(),
-}).refine(
-  (data) => {
-    if (data.action === "REJECT" && (!data.rejectionReason || data.rejectionReason.trim().length === 0)) {
-      return false;
-    }
-    return true;
-  },
-  {
-    message: "Alasan penolakan wajib dicatat jika resep ditolak",
-    path: ["rejectionReason"],
-  }
-);
-
-export const createDeliveryRequestSchema = z.object({
-  robotReason: z.string().max(300, "Alasan maksimal 300 karakter").optional().nullable(),
-  prescriptionId: z.string().min(1, "Resep wajib dipilih"),
-  roomCode: z.string().min(1, "Kode ruang tujuan wajib diisi"),
-  notes: z.string().optional().nullable(),
-});

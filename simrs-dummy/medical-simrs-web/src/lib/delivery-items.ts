@@ -57,3 +57,14 @@ export function mapItems(items: ItemRow[]) {
     handling: i.medicine.handling,
   }));
 }
+
+/** Select satu item obat (pengantaran per item hasil persetujuan apoteker). */
+export const ITEM_ROW_SELECT = ITEMS_SELECT.items.select;
+
+/**
+ * Item yang benar-benar diantar: pengantaran per item → item itu saja;
+ * pengantaran lama per resep (tanpa prescriptionItem) → semua item resep.
+ */
+export function deliveryItems(d: { prescriptionItem: ItemRow | null; prescription: { items: ItemRow[] } }) {
+  return mapItems(d.prescriptionItem ? [d.prescriptionItem] : d.prescription.items);
+}

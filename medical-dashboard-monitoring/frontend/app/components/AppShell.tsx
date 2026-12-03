@@ -4,10 +4,10 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  Bot, LayoutDashboard, Activity, ClipboardList, Database,
+  Bot, LayoutDashboard, ClipboardList, Database,
   Map as MapIcon, Settings, ChevronLeft, ChevronRight, Menu,
   Radio, Battery, BatteryCharging, LucideIcon,
-  Users as UsersIcon, Bell, UserCircle, Cpu,
+  Users as UsersIcon, Bell, UserCircle,
 } from 'lucide-react';
 import { WS_RELAY_PATH } from '../lib/ws-config';
 import { csrfHeaders } from '../lib/csrf';
@@ -129,12 +129,12 @@ export const useApp = () => useContext(AppContext);
 
 /* ------------------------------------------------------------ Sidebar */
 
-const ROLE_ALL = ['ADMIN', 'FARMASI', 'OPERATOR'];
+const ROLE_ALL = ['FARMASI', 'OPERATOR'];
 type Role = (typeof ROLE_ALL)[number];
 
 interface NavItem {
   href: string;
-  labelKey: 'navigation' | 'dashboard' | 'missions' | 'tracking' | 'robots' | 'robotRegistry' | 'maps' | 'simrs' | 'users' | 'notifications' | 'account' | 'settings';
+  labelKey: 'dashboard' | 'missions' | 'monitoring' | 'robots' | 'maps' | 'notifications' | 'settings';
   icon: LucideIcon;
   roles: Role[];
 }
@@ -142,18 +142,25 @@ interface NavItem {
 const NAV_SECTIONS: { sectionKey: 'sectionOps' | 'sectionSystem'; items: NavItem[] }[] = [
   { sectionKey: 'sectionOps', items: [
     { href: '/dashboard', labelKey: 'dashboard', icon: LayoutDashboard, roles: ROLE_ALL },
-    { href: '/missions', labelKey: 'missions', icon: ClipboardList, roles: ROLE_ALL },
-    { href: '/missions/create', labelKey: 'navigation', icon: Activity, roles: ROLE_ALL },
-    { href: '/tracking', labelKey: 'tracking', icon: Radio, roles: ROLE_ALL },
-    { href: '/maps', labelKey: 'maps', icon: MapIcon, roles: ['ADMIN'] },
-    { href: '/robots', labelKey: 'robots', icon: Bot, roles: ROLE_ALL },
-    { href: '/robots/registry', labelKey: 'robotRegistry', icon: Cpu, roles: ['ADMIN', 'OPERATOR'] },
+    { href: '/missions', labelKey: 'missions', icon: ClipboardList, roles: ['FARMASI'] },
+    { href: '/monitoring', labelKey: 'monitoring', icon: Radio, roles: ROLE_ALL },
+    { href: '/robots', labelKey: 'robots', icon: Bot, roles: ['OPERATOR'] },
+    { href: '/maps', labelKey: 'maps', icon: MapIcon, roles: ['OPERATOR'] },
     { href: '/notifications', labelKey: 'notifications', icon: Bell, roles: ROLE_ALL },
   ] },
   { sectionKey: 'sectionSystem', items: [
     { href: '/settings', labelKey: 'settings', icon: Settings, roles: ROLE_ALL },
   ] },
 ];
+
+function routeAllowed(path: string, role: Role): boolean {
+  if (!ROLE_ALL.includes(role)) return false;
+  if (path === '/settings/hmi' || path.startsWith('/settings/hmi/')) return role === 'OPERATOR';
+  if (path === '/missions') return role === 'FARMASI';
+  if (path === '/robots' || path.startsWith('/robots/') || path === '/maps' ||
+      path.startsWith('/maps/') || path === '/tracking') return role === 'OPERATOR';
+  return true;
+}
 
 function SidebarLink({
   href, label, icon: Icon, collapsed, active, onClick,
@@ -319,9 +326,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }, [authFor, authChecked, authUnavailable, pathname, user, router]);
 
   const logout = async () => {
-    await fetch('/api/proxy/auth/logout', { method: 'POST', credentials: 'include', headers: csrfHeaders() });
-    setUser(null);
-    router.replace('/login');
+    try { await fetch('/api/proxy/auth/logout', { method: 'POST', credentials: 'include', headers: csrfHeaders() }); }
+    catch { /* Login remains reachable when the backend is unavailable. */ }
+    finally { setUser(null); router.replace('/login'); }
   };
 
   // Poll robot REST state once on mount
@@ -448,6 +455,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const role = (user.role || '').toUpperCase() as Role;
+  if (!routeAllowed(pathname, role)) return <main className="min-h-screen grid place-items-center p-6">
+    <section role="alert" className="glass-panel p-6 max-w-md">
+      <h1 className="font-semibold">Akses ditolak</h1>
+      <p className="text-sm txt-sec mt-2">Role akun ini tidak memiliki izin untuk membuka halaman tersebut.</p>
+      <div className="mt-4 flex flex-wrap gap-2">
+        {ROLE_ALL.includes(role) && <Link href="/dashboard" className="btn-primary inline-flex">Dashboard</Link>}
+        {ROLE_ALL.includes(role) && <Link href="/monitoring" className="btn-secondary inline-flex">Monitoring</Link>}
+        <button type="button" className="btn-secondary" onClick={() => void logout()}>Keluar ke Login</button>
+      </div>
+    </section>
+  </main>;
 
   return (
     <AppContext.Provider
@@ -477,7 +495,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             {NAV_SECTIONS.map(section => <div key={section.sectionKey} className={section.sectionKey === 'sectionSystem' ? 'border-t border-white/25 pt-5' : ''}>
               <div className="space-y-1.5">{section.items.filter(it => it.roles.includes(role)).map(it => <SidebarLink
                 key={it.href} href={it.href} label={dict.sidebar[it.labelKey]} icon={it.icon} collapsed={sidebarCollapsed && !isMobileMenuOpen}
-                active={pathname === it.href || (it.href === '/missions' && pathname.startsWith('/missions/') && pathname !== '/missions/create') || (it.href === '/settings' && ['/account', '/users', '/simrs', '/settings/'].some(p => pathname.startsWith(p)))}
+                active={pathname === it.href || (it.href === '/monitoring' && pathname.startsWith('/missions/')) || (it.href === '/robots' && (pathname === '/tracking' || pathname.startsWith('/robots/'))) || (it.href === '/settings' && ['/account', '/users', '/simrs', '/settings/'].some(p => pathname.startsWith(p)))}
                 onClick={() => setIsMobileMenuOpen(false)}
               />)}</div>
             </div>)}

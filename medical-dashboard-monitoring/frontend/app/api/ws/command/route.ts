@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { simrsUrl } from '../../../lib/ws-config.server';
 import { relayRegistered, rosterSnapshot, sendDownlink } from '../../../lib/ws-relay';
+import { validBffMutation } from '../../../lib/bff-csrf';
 
 // Mirror DOWNLINK_CODES (medical-ws/src/ws/router.js).
 const DOWNLINK_CODES = new Set([
@@ -44,9 +45,10 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const profile = await currentUser(req);
   if (!profile) return unauthorized();
-  if (!['ADMIN', 'FARMASI', 'OPERATOR'].includes(profile.role.toUpperCase())) {
+  if (profile.role.toUpperCase() !== 'OPERATOR') {
     return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 });
   }
+  if (!validBffMutation(req)) return NextResponse.json({ error: 'CSRF_ORIGIN_INVALID' }, { status: 403 });
   const body = await req.json().catch(() => ({}));
   const code: string = typeof body?.code === 'string' ? body.code : '';
   const data = (body?.data && typeof body.data === 'object' && !Array.isArray(body.data)) ? body.data : {};

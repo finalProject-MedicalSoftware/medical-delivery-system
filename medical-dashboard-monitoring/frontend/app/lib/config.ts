@@ -1,8 +1,8 @@
 /**
  * Frontend config hash reader — receives a JSON snapshot from
- * GET /api/v1/simrs/admin/config (ADMIN-only). Caller must check role before usage.
+ * GET /api/v1/simrs/admin/config (shared OPERATOR/FARMASI Settings).
  *
- * ponytail: saat ini hanya simrs config; tambahkan key lain jika ada panel admin baru.
+ * Saat ini hanya konfigurasi SIMRS; aksi mutasi tetap dilindungi backend dan step-up.
  */
 export interface SimrsAdminConfig {
   enabled: boolean;

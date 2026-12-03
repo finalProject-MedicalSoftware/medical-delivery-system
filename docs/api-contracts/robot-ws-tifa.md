@@ -1,5 +1,9 @@
 # Kontrak WS robot TIFA — robot fisik ↔ medical-ws
 
+> **LEGACY / HISTORICAL REFERENCE (RE-01G.3 alignment, 2026-11-16).** This records the earlier protocol target and demo decisions; it is **not the active NEVO hardware authentication or controller safety contract**. Current NEVO preparation contracts are [device authentication](nevo-device-auth-contract.md), [controller safety](nevo-controller-safety-contract.md), and [open decisions](nevo-hardware-decisions.md). No robot credential or physical safety capability is established by this historical text.
+>
+> **Current source delta — EXISTING:** `medical-ws/src/ws/router.js` `handleSI` performs an administrative registry lookup on client-claimed `robot_id`, then replies `ACK_SOFT` with `authenticated:false`; `session-manager.js` stores `authenticated:false`. `handleUIDownlink` and `deliverRobotCommand` require one target and reject movement/other operational commands with `DEVICE_AUTH_UNAVAILABLE`; only targeted TELEOP zero is attempted, with `SENT_UNCONFIRMED` or `UNKNOWN`. There is no broadcast fallback. `medical-dashboard-monitoring/frontend/app/api/ws/command/route.ts` only queues targeted zero Stop as `QUEUED_UNCONFIRMED`. Sections 2–6 below describe the earlier target/demo and must not be used to enable physical commands. The earlier test claims do not establish current end-to-end or controller safety.
+
 > Status: **Kontrak target TIFA lintas fase — direvisi 4/11/2026** (tercatat,
 > sesi replikasi protokol WS TIFA, diskusi dengan owner). Revisi: (1) auth
 > pindah ke dalam SI (§2–3), (2) duplicate error memakai string persis

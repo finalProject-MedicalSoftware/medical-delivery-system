@@ -1,5 +1,7 @@
 # Kontrak Integrasi: SIMRS Dummy ke Web Monitoring (API + WebSocket + Kafka)
 
+> **Robot/WS sections are a historical phase baseline (RE-01G.3 alignment, 2026-11-16).** Their proposed browser handshake, broadcast/command language and old acceptance checklist do not override current `medical-ws/src/ws/router.js`, `server.js`, or dashboard BFF behavior. Active robot preparation contracts: [device authentication](nevo-device-auth-contract.md), [controller safety](nevo-controller-safety-contract.md), [hardware decisions](nevo-hardware-decisions.md). Current SI robot has no device credential, movement is denied, and zero Stop is unconfirmed. Delivery/SIMRS material below retains its original phase context.
+
 > Status per 2026-10-31: HTTP read/status tetap kontrak mock; gateway `medical-ws`
 > sudah menjalankan bridge HTTP → Kafka → WebSocket, dan dashboard menerima
 > stream melalui BFF/SSE. SIMRS Dummy memiliki outbox + relay webhook. Jalur

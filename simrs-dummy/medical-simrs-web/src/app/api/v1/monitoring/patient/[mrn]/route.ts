@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { checkMonitoringToken } from "@/lib/monitoring";
-import { ITEMS_SELECT, mapItems } from "@/lib/delivery-items";
+import { ITEMS_SELECT, ITEM_ROW_SELECT, deliveryItems } from "@/lib/delivery-items";
 import { robotEligibility } from "@/lib/robot-eligibility";
-import { MONITORING_ACTIVE_STATUSES, deliveryStatusLabel } from "@/lib/delivery-status";
+import { ACTIVE_DELIVERY_STATUSES, deliveryStatusLabel } from "@/lib/delivery-status";
 
 /**
  * Kontrak FINAL (fase mock) - read API: cek pasien per nomor rekam medis
@@ -37,12 +37,14 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ mrn: string
   const activeDeliveries = await prisma.deliveryRequest.findMany({
     where: {
       prescription: { patientId: patient.id },
-      status: { in: MONITORING_ACTIVE_STATUSES },
+      status: { in: ACTIVE_DELIVERY_STATUSES },
+      prescriptionItem: { verificationStatus: "APPROVED" },
     },
     orderBy: { requestedAt: "desc" },
     include: {
       room: { select: { roomCode: true, name: true } },
       prescription: { select: { code: true, priority: true, ...ITEMS_SELECT } },
+      prescriptionItem: { select: { id: true, verificationStatus: true, ...ITEM_ROW_SELECT } },
     },
   });
 
@@ -81,7 +83,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ mrn: string
       roomName: d.room.name,
       prescriptionCode: d.prescription.code,
       priority: d.prescription.priority,
-      items: mapItems(d.prescription.items),
+      items: deliveryItems(d),
+      prescriptionItemId: d.prescriptionItem!.id,
+      verificationStatus: d.prescriptionItem!.verificationStatus,
+      medicineName: d.prescriptionItem!.medicine.name,
+      quantity: d.prescriptionItem!.quantity,
+      instructions: d.prescriptionItem!.instructions,
       requestedAt: d.requestedAt.toISOString(),
       updatedAt: d.updatedAt.toISOString(),
     })),

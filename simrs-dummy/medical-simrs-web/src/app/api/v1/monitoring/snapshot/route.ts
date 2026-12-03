@@ -1,7 +1,6 @@
 import { NextRequest } from "next/server";
 import { checkMonitoringToken } from "@/lib/monitoring";
-import { MONITORING_VISIBLE_WHERE } from "@/lib/delivery-status";
-import { ITEMS_SELECT, mapItems } from "@/lib/delivery-items";
+import { ITEMS_SELECT, ITEM_ROW_SELECT, deliveryItems } from "@/lib/delivery-items";
 
 /**
  * DRAF mock - SIMRS → Monitoring.
@@ -14,28 +13,62 @@ export async function GET(req: NextRequest) {
   if (!gate.ok) return gate.response;
 
   const { searchParams } = new URL(req.url);
-  const sinceRaw = searchParams.get("since");
-  const since = sinceRaw
-    ? new Date(sinceRaw)
-    : new Date(Date.now() - 24 * 3600 * 1000);
-  if (isNaN(since.getTime())) {
+  const { default: prisma } = await import("@/lib/prisma");
+  const limit = Number(searchParams.get("limit") ?? 200);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    return Response.json({ error: "limit harus 1..200" }, { status: 400 });
+  }
+  type Position = { updatedAt: string; id: string };
+  type Cursor = { since: string; watermark: string; patientAfter?: Position;
+    deliveryAfter?: Position; patientDone?: boolean; deliveryDone?: boolean };
+  let state: Cursor;
+  const rawCursor = searchParams.get("cursor");
+  try {
+    if (rawCursor) {
+      state = JSON.parse(Buffer.from(rawCursor, "base64url").toString("utf8")) as Cursor;
+      for (const value of [state.since, state.watermark,
+        state.patientAfter?.updatedAt, state.deliveryAfter?.updatedAt]) {
+        if (value !== undefined && (typeof value !== "string" || Number.isNaN(Date.parse(value)))) throw new Error("cursor");
+      }
+      if ((state.patientAfter && typeof state.patientAfter.id !== "string") ||
+          (state.deliveryAfter && typeof state.deliveryAfter.id !== "string") ||
+          new Date(state.since) > new Date(state.watermark)) throw new Error("cursor");
+    } else {
+      const since = searchParams.get("since") ?? new Date(0).toISOString();
+      const [{ watermark }] = await prisma.$queryRaw<{ watermark: Date }[]>`SELECT now() AS watermark`;
+      state = { since, watermark: watermark.toISOString() };
+    }
+  } catch {
+    return Response.json({ error: "cursor tidak valid" }, { status: 400 });
+  }
+  const since = new Date(state.since);
+  const watermark = new Date(state.watermark);
+  if (isNaN(since.getTime()) || isNaN(watermark.getTime())) {
     return Response.json(
       { error: "Param since tidak valid (pakai ISO-8601)" },
       { status: 400 }
     );
   }
-  const { default: prisma } = await import("@/lib/prisma");
-  const limit = Math.min(Number(searchParams.get("limit") ?? 200), 200);
+
+  const updatedFilter = (after?: Position) => ({
+    AND: [
+      { updatedAt: { gt: since, lte: watermark } },
+      ...(after ? [{ OR: [
+        { updatedAt: { gt: new Date(after.updatedAt) } },
+        { updatedAt: new Date(after.updatedAt), id: { gt: after.id } },
+      ] }] : []),
+    ],
+  });
 
   const [patients, deliveries, rooms] = await Promise.all([
-    prisma.patient.findMany({
+    state.patientDone ? Promise.resolve([]) : prisma.patient.findMany({
       where: {
-        updatedAt: { gt: since },
+        ...updatedFilter(state.patientAfter),
         dischargedAt: null,
         roomCode: { not: null },
       },
-      orderBy: { updatedAt: "asc" },
-      take: limit,
+      orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+      take: limit + 1,
       select: {
         id: true,
         mrn: true,
@@ -49,10 +82,10 @@ export async function GET(req: NextRequest) {
         updatedAt: true,
       },
     }),
-    prisma.deliveryRequest.findMany({
-      where: { updatedAt: { gt: since }, AND: [MONITORING_VISIBLE_WHERE] },
-      orderBy: { updatedAt: "asc" },
-      take: limit,
+    state.deliveryDone ? Promise.resolve([]) : prisma.deliveryRequest.findMany({
+      where: updatedFilter(state.deliveryAfter),
+      orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+      take: limit + 1,
       select: {
         id: true,
         requestCode: true,
@@ -61,6 +94,7 @@ export async function GET(req: NextRequest) {
         notes: true,
         requestedAt: true,
         updatedAt: true,
+        prescriptionItem: { select: { id: true, verificationStatus: true, ...ITEM_ROW_SELECT } },
         prescription: {
           select: {
             code: true,
@@ -85,23 +119,38 @@ export async function GET(req: NextRequest) {
     }),
   ]);
 
+  const patientPage = patients.slice(0, limit);
+  const deliveryPage = deliveries.slice(0, limit);
+  const patientDone = state.patientDone || patients.length <= limit;
+  const deliveryDone = state.deliveryDone || deliveries.length <= limit;
+  const lastPatient = patientPage.at(-1);
+  const lastDelivery = deliveryPage.at(-1);
+  const nextCursor = patientDone && deliveryDone ? null : Buffer.from(JSON.stringify({
+    since: state.since, watermark: state.watermark,
+    patientAfter: lastPatient ? { updatedAt: lastPatient.updatedAt.toISOString(), id: lastPatient.id } : state.patientAfter,
+    deliveryAfter: lastDelivery ? { updatedAt: lastDelivery.updatedAt.toISOString(), id: lastDelivery.id } : state.deliveryAfter,
+    patientDone, deliveryDone,
+  })).toString("base64url");
+
   return Response.json({
-    generatedAt: new Date().toISOString(),
+    generatedAt: state.watermark,
     since: since.toISOString(),
+    complete: nextCursor === null,
+    nextCursor,
     counts: {
-      patients: patients.length,
-      deliveries: deliveries.length,
+      patients: patientPage.length,
+      deliveries: deliveryPage.length,
       rooms: rooms.length,
     },
-    patients,
+    patients: patientPage,
     rooms,
-    deliveries: deliveries.map(({ prescription, ...d }) => ({
+    deliveries: deliveryPage.map(({ prescription, ...d }) => ({
       ...d,
       prescription: {
         code: prescription.code,
         priority: prescription.priority,
         patient: prescription.patient,
-        items: mapItems(prescription.items),
+        items: deliveryItems({ prescriptionItem: d.prescriptionItem, prescription }),
       },
     })),
   });

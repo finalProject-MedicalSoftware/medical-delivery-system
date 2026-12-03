@@ -24,11 +24,10 @@ function devices() {
 const tokenPrefix = (t) => `${String(t).slice(0, 4)}…`; // aturan 7: token di log hanya prefix 4 karakter
 
 const teleopCfg = () => ({ maxLinear: config.TELEOP_MAX_LINEAR, maxAngular: config.TELEOP_MAX_ANGULAR });
+const { allowFrame, sendBounded } = require('./traffic-control');
 
 function send(socket, payload) {
-  if (socket.readyState !== socket.OPEN) return false;
-  socket.send(JSON.stringify(payload));
-  return true;
+  return sendBounded(socket, payload);
 }
 
 function sendError(socket, code, detail) {
@@ -193,14 +192,21 @@ async function handleUplink(socket, msg) {
     return send(socket, { code: 'ERROR', data: { error: 'NO_SESSION', message: 'Kirim SI ROBOT lebih dulu' } });
   }
   const robotId = session.identity.id;
-  // Enrichment: robot_id + timestamp + message_id; bentuk {code,data} tetap verbatim.
+  if (sessionManager.getRobot(robotId) !== socket) return; // obsolete transport session
+  const gatewayReceivedAt = new Date().toISOString();
+  const sourceTimestamp = typeof msg.data?.timestamp === 'string' ? msg.data.timestamp : null;
+  const gatewayReceiveSequence = ++session.gatewayReceiveSequence;
+  // Legacy timestamp remains gateway receive time; source time is preserved separately.
   const enriched = {
     code: msg.code,
     message_id: msg.message_id || generateMessageId(),
-    data: { ...msg.data, robot_id: robotId, timestamp: new Date().toISOString(),
+    data: { ...msg.data, robot_id: robotId, timestamp: gatewayReceivedAt,
+      sourceTimestamp, gatewayReceivedAt, sessionEpoch: session.sessionEpoch,
+      gatewayReceiveSequence, freshness: 'FRESH',
       device_authenticated: false }
   };
   await kafkaProducer.produce(TOPICS.SIMRS_ROBOT_EVENTS, enriched, robotId);
+  if (sessionManager.getRobot(robotId) !== socket) return;
   broadcastToUis(enriched, robotId);
   backendEvents.forward(enriched);
 }
@@ -226,10 +232,13 @@ function handleDisconnect(socket) {
   const session = sessionManager.get(socket);
   if (!session || !session.identity || session.identity.type !== 'ROBOT') return;
   const robotId = session.identity.id;
+  if (sessionManager.robots.get(robotId) !== socket) return;
   const frame = {
     code: 'READY',
     message_id: generateMessageId(),
-    data: { robot_id: robotId, status: 'OFFLINE', mode: 'OFFLINE', timestamp: new Date().toISOString() }
+    data: { robot_id: robotId, status: 'OFFLINE', mode: 'OFFLINE', timestamp: new Date().toISOString(),
+      sessionEpoch: session.sessionEpoch, gatewayReceiveSequence: ++session.gatewayReceiveSequence,
+      freshness: 'UNKNOWN', device_authenticated: false }
   };
   broadcastToUis(frame, robotId);
   kafkaProducer.produce(TOPICS.SIMRS_ROBOT_EVENTS, frame, robotId)
@@ -339,7 +348,8 @@ async function deliverRobotCommand(envelope) {
     let sent = send(socket, built.frames[0]);
     // Frame berikutnya (mis. INTERRUPT lalu INTERRUPT_CONFIRM) diberi jeda agar robot sempat berpindah mode.
     built.frames.slice(1).forEach((f, i) => setTimeout(() => send(socket, f), 400 * (i + 1)));
-    return { accepted: sent, reason: sent ? 'SENT_UNCONFIRMED' : 'ROBOT_OFFLINE' };
+    return { accepted: sent, reason: sent ? 'SENT_UNCONFIRMED' : 'ROBOT_OFFLINE',
+      sessionEpoch: sessionManager.get(socket)?.sessionEpoch };
   }
   logger.warn(`[Router] downlink ditolak, robot tidak terhubung: ${robotId}`);
   const result = {
@@ -383,7 +393,23 @@ async function handleIncoming(socket, rawData) {
   try {
     msg = JSON.parse(rawData.toString());
   } catch {
+    if (!allowFrame(sessionManager.get(socket), 'invalid')) { socket.terminate(); return; }
     sendError(socket, 'INVALID_JSON', 'message is not valid JSON');
+    return;
+  }
+
+  const category = msg?.code === 'SI' ? 'handshake' :
+    msg?.code && sessionManager.get(socket)?.identity?.type === 'ROBOT' ? 'telemetry' :
+    msg?.code && sessionManager.get(socket)?.identity?.type === 'UI' ?
+      (isTargetedStop(msg.code, msg.data) ? 'stop' : 'command') :
+    msg?.action === 'subscribe' ? 'handshake' : 'invalid';
+  if (!allowFrame(sessionManager.get(socket), category)) {
+    if (category === 'command') {
+      const bucket = sessionManager.get(socket)?.rateBuckets?.command;
+      if (bucket && !bucket.warned) { bucket.warned = true; sendError(socket, 'RATE_LIMITED', category); }
+    } else {
+      socket.terminate();
+    }
     return;
   }
 

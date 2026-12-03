@@ -48,7 +48,9 @@ export default function Wristband({ data, scale = 1, cutGuide = false }: { data:
       <div style={{ ...abs(23, 0.9, 172, 23.2), background: "#ffffff", borderRadius: "1.6mm" }}>
         {/* QR besar: URL serah-terima (dibaca HP petugas & kamera tablet robot) */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={data.qrSvgDataUrl} alt={`QR gelang ${data.mrn}`} style={{ ...abs(0.9, 0.6, 22, 22), imageRendering: "pixelated" }} />
+        {data.qrSvgDataUrl
+          ? <img src={data.qrSvgDataUrl} alt={`QR gelang ${data.mrn}`} style={{ ...abs(0.9, 0.6, 22, 22), imageRendering: "pixelated" }} />
+          : <div style={{ ...abs(0.9, 0.6, 22, 22), display: "grid", placeItems: "center", fontSize: mm(1.6), color: "#64748b", textAlign: "center" }}>QR tidak tersedia</div>}
 
         {/* identitas */}
         <div style={{ ...abs(25, 1, 66, 21.4), display: "flex", flexDirection: "column", justifyContent: "space-between" }}>

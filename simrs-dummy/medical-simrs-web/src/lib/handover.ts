@@ -23,6 +23,7 @@ export interface HandoverInfo {
     mrn: string;
     fullName: string;
     roomCode: string | null;
+    bedId: string | null;
     bedNumber: string | null;
     diagnosis: string | null;
     isInfectious: boolean;
@@ -55,6 +56,7 @@ export async function resolveHandover(mrn: string): Promise<HandoverInfo | null>
       mrn: true,
       fullName: true,
       roomCode: true,
+      bedId: true,
       diagnosis: true,
       isInfectious: true,
       dischargedAt: true,
@@ -97,6 +99,7 @@ export async function resolveHandover(mrn: string): Promise<HandoverInfo | null>
       mrn: patient.mrn,
       fullName: patient.fullName,
       roomCode: patient.roomCode,
+      bedId: patient.bedId,
       bedNumber: patient.bed?.bedNumber ?? null,
       diagnosis: patient.diagnosis,
       isInfectious: patient.isInfectious,

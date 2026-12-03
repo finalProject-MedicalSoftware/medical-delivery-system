@@ -1,5 +1,7 @@
 # Kontrak jembatan event internal (backend → medical-ws → klien)
 
+> **Scope note (RE-01G.3 alignment, 2026-11-16):** The envelope and response table below describe the historical delivery-event bridge. Current `medical-ws/src/ws/server.js` `handlePublish` also branches on `type=ROBOT_COMMAND`: it requires `X-Internal-Secret`, a valid envelope, a single eligible target and only targeted zero `CMD_TELEOP_DRIVE`; accepted transport returns `202 {"accepted":true,"outcome":"SENT_UNCONFIRMED"}`, rejected command returns `409`, and `202` is not controller ACK. Backend `InternalPublisher.publishCommandChecked` waits for that HTTP response. The active safety and identity boundaries are [nevo-controller-safety-contract.md](nevo-controller-safety-contract.md) and [nevo-device-auth-contract.md](nevo-device-auth-contract.md). Other delivery-event details below retain their original mock-phase scope.
+
 > Status: **FINAL untuk fase mock**. Menggantikan Kafka sebagai sumber
 > event WebSocket selama fase mock. Perubahan isi kontrak = diskusi dan
 > tercatat lebih dulu (AGENTS.md aturan 6), bukan diubah diam-diam.

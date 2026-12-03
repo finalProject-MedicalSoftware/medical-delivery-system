@@ -1,14 +1,10 @@
 import prisma from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Truck } from "lucide-react";
-import DeliveryStatusActions from "@/components/DeliveryStatusActions";
+import { ArrowLeft, Truck, Info } from "lucide-react";
 import { StatusBadge, cardCls } from "@/components/ui";
 import { DELIVERY_STATUS_LABELS } from "@/lib/delivery-status";
 import { bedDisplayName } from "@/lib/bed-info";
-import { patientScanPath } from "@/lib/wristband";
-import { signScanToken } from "@/lib/qr-token";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +14,6 @@ export default async function PengantaranDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const user = await getCurrentUser();
 
   const delivery = await prisma.deliveryRequest.findUnique({
     where: { id },
@@ -26,11 +21,11 @@ export default async function PengantaranDetailPage({
       prescription: {
         include: {
           patient: { include: { bed: { select: { bedNumber: true } } } },
-          items: { include: { medicine: { select: { name: true, unit: true } } } },
         },
       },
       room: { include: { ward: true } },
       requestedBy: { select: { fullName: true, username: true } },
+      prescriptionItem: { include: { medicine: { select: { name: true, unit: true } } } },
       events: { orderBy: { createdAt: "asc" } },
     },
   });
@@ -122,7 +117,7 @@ export default async function PengantaranDetailPage({
             {delivery.prescription.patient.mrn} · {bedDisplayName(delivery.prescription.patient.bed?.bedNumber)}
           </p>
           <ul className="mt-3 space-y-1">
-            {delivery.prescription.items.map((item) => (
+            {(delivery.prescriptionItem ? [delivery.prescriptionItem] : []).map((item) => (
               <li key={item.id} className="text-xs text-slate-500">
                 • {item.medicine.name} - {item.quantity} {item.medicine.unit}
               </li>
@@ -131,13 +126,7 @@ export default async function PengantaranDetailPage({
         </div>
       </div>
 
-      {/* Actions */}
-      <DeliveryStatusActions
-        delivery={delivery}
-        user={user!}
-        scanHref={patientScanPath(delivery.prescription.patient.mrn, signScanToken(delivery.prescription.patient.mrn))}
-        patientHref={`/pasien/${delivery.prescription.patient.id}`}
-      />
+      {!delivery.prescriptionItem && <p className="text-xs text-amber-700">Data historis: permintaan ini belum mempunyai identitas item obat terverifikasi dan tidak eligible untuk misi baru.</p>}
 
       {/* Event timeline */}
       <div className={cardCls}>

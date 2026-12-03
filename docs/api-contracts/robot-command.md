@@ -1,5 +1,16 @@
 # Kontrak perintah robot (downlink) — backend → medical-ws → robot
 
+> **RE-01G.3 alignment (2026-11-16):** Sections below retain the earlier cross-phase target and valid envelope examples as historical design context. For the **current NEVO operational limit**, use the source-grounded table here and the active [controller safety](nevo-controller-safety-contract.md), [device authentication](nevo-device-auth-contract.md), and [hardware decisions](nevo-hardware-decisions.md). No physical movement is authorized by the earlier target language.
+>
+> | Current source behavior — EXISTING | Source |
+> |---|---|
+> | `POST /api/v1/robots/{robotId}/commands` checks known command and robot; real mode requires `registration_status=VERIFIED`. A real-mode HTTP 202 follows gateway HTTP 202, which only means `SENT_UNCONFIRMED`, not controller execution. Validation rejection inside `RealRobotAdapter` can still return an API 202: open response-contract risk. | `MissionApi.sendCommand`, `RealRobotAdapter.executeCommand`, `InternalPublisher.publishCommandChecked` |
+> | Gateway `ROBOT_COMMAND` requires a target and registry eligibility. It rejects all operational commands except targeted `CMD_TELEOP_DRIVE` with `linear=0` and `angular=0`; no broadcast fallback or hardware authentication exists. | `medical-ws/src/ws/router.js` `deliverRobotCommand`; `server.js` `handlePublish` |
+> | Browser BFF is a separate direct WS route, not the backend REST route shown in §1: it only permits targeted TELEOP zero and returns `QUEUED_UNCONFIRMED`. | `medical-dashboard-monitoring/frontend/app/api/ws/command/route.ts` `POST` |
+> | `GET /api/v1/robots/registry`, detail, create, update, disable and archive return V13 registration fields. Device Code is optional and unique when non-null; new rows are DRAFT or PENDING_VERIFICATION. No Set Verified endpoint exists. | `RobotRegistryApi`, V13, `SecurityConfiguration` |
+>
+> The scalar software ranges in §3 are **not confirmed hardware units/limits**; ROS/controller mapping, ACK, deadman and Stop evidence are **REQUIRES CONFIRMATION**. Earlier claims that all four physical commands are active, a robot deduplicates command IDs, or a controller result fills backend persistence are **NOT TESTED** for physical integration. `ROBOT_MODE=gazebo` is a target design, not an implemented adapter in the inspected source.
+
 > Status: **Kontrak target lintas fase — mock → ROS/Gazebo → robot fisik**.
 > Envelope `ROBOT_COMMAND` dan `ROBOT_COMMAND_RESULT` sudah menjadi batas
 > integrasi, tetapi adapter ROS/Gazebo dan adapter robot fisik belum terbukti.

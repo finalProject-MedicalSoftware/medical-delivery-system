@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { PageHeading } from '../components/NevoUI';
 import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
+import { stepUp } from '../lib/step-up';
 import {
   Users, UserPlus, Pencil, Trash2, Power, CheckCircle2, AlertOctagon, X,
 } from 'lucide-react';
@@ -17,10 +18,10 @@ type Row = {
   created_at?: string;
 };
 
-const ROLES = ['ADMIN', 'FARMASI', 'OPERATOR'] as const;
+const ROLES = ['FARMASI', 'OPERATOR'] as const;
 
 const rolePill = (role: string) =>
-  role === 'ADMIN' ? 'status-info' : role === 'FARMASI' ? 'status-success' : 'status-warning';
+  role === 'FARMASI' ? 'status-success' : 'status-warning';
 
 export default function UsersPage() {
   const { user, request } = useApp();
@@ -73,11 +74,11 @@ export default function UsersPage() {
     setError(null);
     setSuccess(null);
     setSaving(true);
-    request('users', {
+    stepUp(request, 'USER_CREATE').then(() => request('users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, fullName, password, role }),
-    })
+    }))
       .then(() => {
         flash(setSuccess, t.saveSuccess);
         setShowAdd(false);
@@ -104,11 +105,11 @@ export default function UsersPage() {
     setError(null);
     setSuccess(null);
     setEditSaving(true);
-    request(`users/${editing.id}`, {
+    stepUp(request, 'USER_UPDATE').then(() => request(`users/${editing.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fullName: editFullName, role: editRole, active: editActive }),
-    })
+    }))
       .then(() => {
         flash(setSuccess, t.saveSuccess);
         setEditing(null);
@@ -121,7 +122,7 @@ export default function UsersPage() {
   const toggle = (r: Row) => {
     setError(null);
     setSuccess(null);
-    request(`users/${r.id}/toggle`, { method: 'PATCH' })
+    stepUp(request, 'USER_TOGGLE').then(() => request(`users/${r.id}/toggle`, { method: 'PATCH' }))
       .then(() => fetchUsers())
       .catch((err) => flash(setError, err.message));
   };
@@ -130,7 +131,7 @@ export default function UsersPage() {
     if (!window.confirm(t.deleteConfirm)) return;
     setError(null);
     setSuccess(null);
-    request(`users/${r.id}`, { method: 'DELETE' })
+    stepUp(request, 'USER_DELETE').then(() => request(`users/${r.id}`, { method: 'DELETE' }))
       .then(() => {
         flash(setSuccess, t.deleteSuccess);
         fetchUsers();
@@ -346,6 +347,7 @@ export default function UsersPage() {
                 <select
                   value={editRole}
                   onChange={(e) => setEditRole(e.target.value)}
+                  disabled={editing?.username === user?.username}
                   className={FIELD}
                 >
                   {ROLES.map((r) => (

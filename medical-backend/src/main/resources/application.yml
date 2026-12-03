@@ -13,10 +13,16 @@ spring:
     enabled: true
 server:
   port: ${SERVER_PORT:8080}
+  # Default rejects forwarded scheme headers. Enable only behind a trusted, isolated TLS proxy.
+  forward-headers-strategy: ${NEVO_FORWARD_HEADERS_STRATEGY:none}
   error:
     # Sertakan `message` (mis. "robotId sudah terdaftar") di body error agar UI dapat menampilkannya.
     include-message: always
 nevo:
+  hmi:
+    integration-enabled: ${NEVO_HMI_INTEGRATION_ENABLED:false}
+    clinical-enabled: ${NEVO_HMI_CLINICAL_ENABLED:false}
+    pickup-timeout-seconds: ${NEVO_HMI_PICKUP_TIMEOUT_SECONDS:15}
   storage-dir: ${NEVO_STORAGE_DIR:./data/uploads}
   robot:
     mode: ${ROBOT_MODE:sim}

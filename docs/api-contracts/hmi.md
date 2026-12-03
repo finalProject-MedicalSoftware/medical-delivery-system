@@ -1,5 +1,7 @@
 # Kontrak HMI robot (medical-hmi ↔ backend + medical-ws)
 
+> **LEGACY MOCK-PHASE CONTRACT (RE-01G.3 alignment, 2026-11-16).** This is not the active hardware identity or motor-control contract. HMI identity, device pairing and permissions are **PROPOSED / REQUIRES CONFIRMATION** in [nevo-device-auth-contract.md](nevo-device-auth-contract.md) and [nevo-hardware-decisions.md](nevo-hardware-decisions.md). `medical-ws/src/ws/server.js` currently allows anonymous upgrade and validates optional legacy Bearer; SI UI token is checked in `router.handleSI`. Browser dashboard currently uses the BFF relay (`app/lib/ws-relay.ts`), contrary to older statements in §7. Do not use the shared UI token described below as a robot hardware credential or as evidence of physical readiness.
+
 > Status: **FINAL untuk fase mock**. HMI belum dibangun (fase 4); dokumen
 > ini menetapkan apa yang **boleh** dan **wajib** dipakai HMI saat
 > dibangun. Perubahan isi kontrak = diskusi dan tercatat lebih dulu

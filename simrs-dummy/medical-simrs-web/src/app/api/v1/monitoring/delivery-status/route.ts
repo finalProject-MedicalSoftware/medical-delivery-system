@@ -22,21 +22,16 @@ const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 const IDEMPOTENCY_KEY_ERROR =
   "idempotencyKey harus string 1-64 karakter dari [A-Za-z0-9._:-]";
 
-// Transisi yang boleh dilempar monitoring = tabel utama di
-// lib/delivery-status MINUS edge ke HANDOVER_CONFIRMED (serah-terima
-// hanya dari halaman scan /scan/[mrn] oleh manusia yang login).
-// ARRIVED_AT_ROOM jadi punya daftar kosong -> lemparan apapun = 422.
-const MONITORING_TRANSITIONS: Partial<Record<DeliveryStatus, DeliveryStatus[]>> = {
-  ...Object.fromEntries(
+// Kontrak mesin NEVO mengecualikan HANDOVER_CONFIRMED sampai tersedia bukti
+// HMI/robot yang sah. Route SIMRS /scan hanya halaman kompatibilitas read-only.
+// NEVO (penugasan Farmasi) yang memulai DELIVERY_REQUESTED -> PENDING_INTEGRATION.
+const MONITORING_TRANSITIONS: Partial<Record<DeliveryStatus, DeliveryStatus[]>> =
+  Object.fromEntries(
     Object.entries(DELIVERY_TRANSITIONS).map(([from, tos]) => [
       from,
       (tos ?? []).filter((to) => to !== "HANDOVER_CONFIRMED"),
     ])
-  ) as Partial<Record<DeliveryStatus, DeliveryStatus[]>>,
-  // "Kirim ke Robot" adalah keputusan petugas SIMRS; monitoring tidak boleh memulai/membatalkan
-  // pengantaran yang belum dikirim.
-  DELIVERY_REQUESTED: [],
-};
+  ) as Partial<Record<DeliveryStatus, DeliveryStatus[]>>;
 
 function duplicateResponse(
   requestCode: string,
@@ -50,6 +45,15 @@ function duplicateResponse(
     from: statusBefore,
     to: statusAfter,
   });
+}
+
+function equivalentReplay(existing: { statusAfter: string; notes: string | null; payload: Prisma.JsonValue },
+                          toStatus: string, note: unknown, compartment: number | null): boolean {
+  const stored = existing.payload && typeof existing.payload === "object" && !Array.isArray(existing.payload)
+    ? existing.payload as Record<string, unknown> : {};
+  const expectedNote = typeof note === "string" && note ? note : "Status dilempar dari monitoring";
+  return existing.statusAfter === toStatus && existing.notes === expectedNote &&
+    (toStatus !== "ARRIVED_AT_ROOM" || (stored.compartmentNo ?? null) === compartment);
 }
 
 export async function POST(req: NextRequest) {
@@ -136,7 +140,7 @@ export async function POST(req: NextRequest) {
     if (existing) {
       if (
         existing.deliveryRequest.requestCode !== requestCode ||
-        existing.statusAfter !== toStatus
+        !equivalentReplay(existing, toStatus, note, compartment)
       ) {
         return Response.json(
           {
@@ -176,10 +180,11 @@ export async function POST(req: NextRequest) {
 
   try {
     await prisma.$transaction(async (tx) => {
-      await tx.deliveryRequest.update({
-        where: { id: delivery.id },
+      const changed = await tx.deliveryRequest.updateMany({
+        where: { id: delivery.id, status: delivery.status },
         data: { status: to },
       });
+      if (changed.count !== 1) throw new Error("DELIVERY_STATUS_CONFLICT");
 
       await tx.deliveryEvent.create({
         data: {
@@ -225,10 +230,20 @@ export async function POST(req: NextRequest) {
     // di atas secara bersamaan; constraint unique memenangkan yang pertama.
     // Yang kalah dibalas dengan hasil request pertama (200 duplicate: true).
     if (idempotencyKey && err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-      const existing = await prisma.deliveryEvent.findUnique({ where: { idempotencyKey } });
-      if (existing && existing.statusAfter === toStatus) {
+      const existing = await prisma.deliveryEvent.findUnique({
+        where: { idempotencyKey },
+        include: { deliveryRequest: { select: { requestCode: true } } },
+      });
+      if (existing && existing.deliveryRequest.requestCode === requestCode &&
+          equivalentReplay(existing, toStatus, note, compartment)) {
         return duplicateResponse(requestCode, existing.statusBefore, existing.statusAfter);
       }
+    }
+    if (err instanceof Error && err.message === "DELIVERY_STATUS_CONFLICT") {
+      return Response.json({ error: "Status pengantaran berubah; baca ulang status sebelum retry" }, { status: 409 });
+    }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2034") {
+      return Response.json({ error: "Transaksi status bersaing; baca ulang status sebelum retry" }, { status: 409 });
     }
     throw err;
   }

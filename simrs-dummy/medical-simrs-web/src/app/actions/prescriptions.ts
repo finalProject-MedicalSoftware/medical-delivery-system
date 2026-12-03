@@ -3,11 +3,12 @@
 import prisma from "@/lib/prisma";
 import { requirePermission } from "@/lib/auth";
 import { PERMISSION_CODES } from "@/lib/rbac";
-import { createPrescriptionSchema, verifyPrescriptionSchema } from "@/lib/validations";
+import { createPrescriptionSchema } from "@/lib/validations";
 import { findAllergyConflicts } from "@/lib/clinical";
 import { buildInstructions } from "@/lib/dosage";
 import { revalidatePath } from "next/cache";
-import { PrescriptionStatus } from "@prisma/client";
+import { PrescriptionStatus, Prisma } from "@prisma/client";
+import { enqueueOutbox } from "@/lib/outbox";
 
 // Generate sequential prescription code
 async function generatePrescriptionCode(): Promise<string> {
@@ -112,28 +113,17 @@ export async function createPrescriptionAction(
 // Valid transitions enforced server-side
 const ALLOWED_TRANSITIONS: Partial<Record<PrescriptionStatus, PrescriptionStatus[]>> = {
   DRAFT: ["SUBMITTED", "CANCELLED"],
-  SUBMITTED: ["VERIFIED", "REJECTED", "CANCELLED"],
-  VERIFIED: ["PREPARING", "CANCELLED"],
-  PREPARING: ["READY_FOR_DELIVERY", "CANCELLED"],
+  SUBMITTED: ["CANCELLED"],
 };
 
 export async function updatePrescriptionStatusAction(
   prescriptionId: string,
   newStatus: PrescriptionStatus,
-  opts?: { rejectionReason?: string; actorId?: string }
 ): Promise<{ success: boolean; error?: string }> {
-  // Determine required permission
-  const permMap: Partial<Record<PrescriptionStatus, string>> = {
-    SUBMITTED: PERMISSION_CODES.PRESCRIPTION_CREATE,
-    VERIFIED: PERMISSION_CODES.PRESCRIPTION_VERIFY,
-    REJECTED: PERMISSION_CODES.PRESCRIPTION_VERIFY,
-    PREPARING: PERMISSION_CODES.PRESCRIPTION_PREPARE,
-    READY_FOR_DELIVERY: PERMISSION_CODES.PRESCRIPTION_PREPARE,
-    CANCELLED: PERMISSION_CODES.PRESCRIPTION_CREATE,
-  };
-
-  const requiredPerm = permMap[newStatus] ?? PERMISSION_CODES.PRESCRIPTION_READ;
-  const actor = await requirePermission(requiredPerm);
+  if (newStatus !== "CANCELLED" && newStatus !== "SUBMITTED") {
+    return { success: false, error: "Keputusan obat wajib dilakukan per item oleh apoteker" };
+  }
+  const actor = await requirePermission(PERMISSION_CODES.PRESCRIPTION_CREATE);
 
   const rx = await prisma.prescription.findUnique({ where: { id: prescriptionId } });
   if (!rx) return { success: false, error: "Resep tidak ditemukan" };
@@ -145,59 +135,16 @@ export async function updatePrescriptionStatusAction(
       error: `Transisi ${rx.status} → ${newStatus} tidak diperbolehkan`,
     };
   }
+  if (newStatus === "CANCELLED" && await prisma.prescriptionItem.count({
+    where: { prescriptionId, verificationStatus: "APPROVED" },
+  })) return { success: false, error: "Resep memiliki obat disetujui; tinjau penugasan NEVO sebelum membatalkan" };
 
-  if (newStatus === "REJECTED" && !opts?.rejectionReason?.trim()) {
-    return { success: false, error: "Alasan penolakan wajib dicatat" };
-  }
-
-  // Stok obat dikurangi saat resep mulai disiapkan (PREPARING -> READY_FOR_DELIVERY)
-  const dispenses = newStatus === "READY_FOR_DELIVERY"
-    ? await prisma.prescriptionItem.findMany({ where: { prescriptionId }, include: { medicine: true } })
-    : [];
-
-  try {
-    await prisma.$transaction(async (tx) => {
-      for (const item of dispenses) {
-        const res = await tx.medicine.updateMany({
-          where: { id: item.medicineId, stock: { gte: item.quantity } },
-          data: { stock: { decrement: item.quantity } },
-        });
-        if (res.count === 0) {
-          throw new Error(`Stok obat ${item.medicine.name} tidak mencukupi (sisa ${item.medicine.stock}, dibutuhkan ${item.quantity})`);
-        }
-        await tx.stockMovement.create({
-          data: { medicineId: item.medicineId, delta: -item.quantity, reason: "DISPENSE", prescriptionId, actorId: actor.userId },
-        });
-      }
-
-      await tx.prescription.update({
-        where: { id: prescriptionId },
-        data: {
-          status: newStatus,
-        ...(newStatus === "VERIFIED" || newStatus === "REJECTED"
-          ? { verifiedById: actor.userId, verifiedAt: new Date() }
-          : {}),
-        ...(newStatus === "REJECTED" ? { rejectionReason: opts?.rejectionReason } : {}),
-      },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          entityType: "PRESCRIPTION",
-          entityId: prescriptionId,
-          action: `STATUS_CHANGE`,
-          actorId: actor.userId,
-          details: { from: rx.status, to: newStatus, rejectionReason: opts?.rejectionReason },
-        },
-      });
-    });
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : "Gagal memperbarui status resep";
-    if (msg.startsWith("Stok obat")) {
-      return { success: false, error: msg };
-    }
-    throw e;
-  }
+  await prisma.$transaction(async (tx) => {
+    await tx.prescription.update({ where: { id: prescriptionId }, data: { status: newStatus } });
+    await tx.auditLog.create({ data: { entityType: "PRESCRIPTION", entityId: prescriptionId,
+      action: "STATUS_CHANGE", actorId: actor.userId,
+      details: { from: rx.status, to: newStatus } } });
+  });
 
   revalidatePath(`/resep/${prescriptionId}`);
   revalidatePath("/resep");
@@ -205,29 +152,74 @@ export async function updatePrescriptionStatusAction(
   return { success: true };
 }
 
-export async function verifyPrescriptionAction(
-  formData: FormData
+type ItemDecision = { itemId: string; decision: "APPROVED" | "REJECTED"; reason?: string };
+
+export async function verifyPrescriptionItemsAction(
+  prescriptionId: string, decisions: ItemDecision[]
 ): Promise<{ ok: boolean; error?: string }> {
-  const prescriptionId = formData.get("prescriptionId") as string;
-  const raw = {
-    action: formData.get("action") as string,
-    rejectionReason: (formData.get("rejectionReason") as string) || undefined,
-  };
-
-  const parsed = verifyPrescriptionSchema.safeParse(raw);
-  if (!parsed.success) {
-    return { ok: false, error: parsed.error.issues[0].message };
+  const actor = await requirePermission(PERMISSION_CODES.PRESCRIPTION_VERIFY);
+  if (typeof prescriptionId !== "string" || !prescriptionId ||
+      !Array.isArray(decisions) || decisions.length === 0 || decisions.length > 100 ||
+      decisions.some((d) => !d || typeof d.itemId !== "string" ||
+        !["APPROVED", "REJECTED"].includes(d.decision) ||
+        (d.decision === "REJECTED" && (typeof d.reason !== "string" || !d.reason.trim()))) ||
+      new Set(decisions.map((d) => d.itemId)).size !== decisions.length) {
+    return { ok: false, error: "Keputusan obat tidak valid; alasan penolakan wajib diisi" };
   }
-
-  const newStatus: PrescriptionStatus =
-    parsed.data.action === "VERIFY" ? "VERIFIED" : "REJECTED";
-
-  const result = await updatePrescriptionStatusAction(prescriptionId, newStatus, {
-    rejectionReason: parsed.data.rejectionReason,
-  });
-
-  if (!result.success) return { ok: false, error: result.error };
+  try {
+    await prisma.$transaction(async (tx) => {
+      const rx = await tx.prescription.findUnique({
+        where: { id: prescriptionId },
+        include: { patient: true, items: true },
+      });
+      if (!rx || !["SUBMITTED", "VERIFIED", "REJECTED"].includes(rx.status))
+        throw new Error("Resep tidak tersedia untuk verifikasi per obat");
+      const byId = new Map(rx.items.map((item) => [item.id, item]));
+      for (const decision of decisions) {
+        const item = byId.get(decision.itemId);
+        if (!item) throw new Error("Item obat bukan bagian dari resep ini");
+        if (item.verificationStatus === decision.decision) continue;
+        const revoking = item.verificationStatus === "APPROVED" && decision.decision === "REJECTED";
+        if (item.verificationStatus !== "PENDING" && !revoking)
+          throw new Error("Perubahan keputusan obat ini memerlukan review klinis terpisah");
+        await tx.prescriptionItem.update({
+          where: { id: item.id },
+          data: { verificationStatus: decision.decision, decidedById: actor.userId,
+            decidedAt: new Date(), rejectionReason: decision.decision === "REJECTED" ? decision.reason!.trim() : null },
+        });
+        if (decision.decision === "APPROVED" && rx.patient.isInfectious &&
+            !rx.patient.dischargedAt && rx.patient.roomCode && rx.patient.bedId) {
+          const requestCode = `DELIV-ITEM-${item.id}`;
+          const delivery = await tx.deliveryRequest.create({
+            data: { requestCode, prescriptionId: rx.id, prescriptionItemId: item.id,
+              roomCode: rx.patient.roomCode, requestedById: actor.userId,
+              status: "DELIVERY_REQUESTED", notes: "Otomatis setelah persetujuan item obat" },
+          });
+          await tx.deliveryEvent.create({ data: { deliveryRequestId: delivery.id,
+            eventType: "STATUS_CHANGE", statusAfter: "DELIVERY_REQUESTED",
+            actorId: actor.userId, isSimulation: false, notes: "Item obat disetujui apoteker" } });
+          await enqueueOutbox(tx, { requestCode, from: null, to: "DELIVERY_REQUESTED" });
+        }
+        await tx.auditLog.create({ data: { entityType: "PRESCRIPTION_ITEM", entityId: item.id,
+          action: revoking ? "REVOKE_MEDICATION_APPROVAL" : "VERIFY_MEDICATION_ITEM", actorId: actor.userId,
+          details: { prescriptionId, decision: decision.decision,
+            previousDecision: item.verificationStatus,
+            reason: decision.decision === "REJECTED" ? decision.reason!.trim() : null } } });
+      }
+      const latest = await tx.prescriptionItem.findMany({ where: { prescriptionId }, select: { verificationStatus: true } });
+      const approved = latest.some((item) => item.verificationStatus === "APPROVED");
+      const pending = latest.some((item) => item.verificationStatus === "PENDING");
+      await tx.prescription.update({ where: { id: prescriptionId }, data: {
+        status: pending ? "SUBMITTED" : approved ? "VERIFIED" : "REJECTED",
+        verifiedById: actor.userId, verifiedAt: new Date(),
+      } });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  } catch (problem) {
+    return { ok: false, error: problem instanceof Error ? problem.message : "Keputusan obat tidak tersimpan" };
+  }
   revalidatePath(`/resep/${prescriptionId}`);
   revalidatePath("/resep");
+  revalidatePath("/pengantaran");
+  revalidatePath("/dashboard");
   return { ok: true };
 }

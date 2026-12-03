@@ -9,6 +9,8 @@ const kafkaProducer = require('../kafka/producer');
 const { TOPICS } = require('../kafka/config');
 const { envelopeMatchesAny, isValidEnvelope } = require('../core/channels');
 const Dedupe = require('../core/dedupe');
+const { sendBounded } = require('./traffic-control');
+const transportEvents = require('./transport-events');
 
 let kafkaConsumerInst = null;
 const dedupe = new Dedupe(config.DEDUPE_TTL_MS);
@@ -58,8 +60,7 @@ function broadcast(envelope) {
     if (socket.readyState !== WebSocket.OPEN) return;
     try {
       if (!canReceive(socket, envelope)) return;
-      socket.send(JSON.stringify(envelope));
-      sent += 1;
+      if (sendBounded(socket, envelope)) sent += 1;
     } catch (err) {
       logger.error('[Server] broadcast error:', err.message);
     }
@@ -155,6 +156,10 @@ async function handlePublish(req, res) {
       dedupe.map.delete(envelope.eventId);
       return send(409, { error: delivery.reason });
     }
+    // Evidence is best effort and non-authoritative. Never retry the robot command.
+    transportEvents.recordSent(envelope, delivery)
+      .then((ok) => { if (!ok) logger.warn('[Bridge] transport evidence not recorded'); })
+      .catch((err) => logger.warn('[Bridge] transport evidence unavailable:', err.message));
     broadcast(envelope);
     return send(202, { accepted: true, outcome: delivery.reason });
   }
@@ -274,7 +279,8 @@ async function start() {
   }
 
   const server = startHttp();
-  wss = new WebSocket.Server({ server, path: config.WS_PATH });
+  wss = new WebSocket.Server({ server, path: config.WS_PATH,
+    maxPayload: config.WS_MAX_PAYLOAD_BYTES });
 
   wss.on('connection', (socket, req) => {
     clearAlive(socket);
@@ -289,7 +295,7 @@ async function start() {
     logger.info('[WS] connect:', req.socket.remoteAddress, url.pathname);
 
     // Koneksi baru -> klien harus resync penuh via read API (kontrak 2.4 poin 3).
-    socket.send(JSON.stringify({ type: 'SNAPSHOT_REQUIRED', reason: 'CONNECT' }));
+    sendBounded(socket, { type: 'SNAPSHOT_REQUIRED', reason: 'CONNECT' });
 
     sessionManager.attach(socket, { bearer: !!config.WS_AUTH_TOKEN && auth === `Bearer ${config.WS_AUTH_TOKEN}` });
     socket.on('message', (data) => router.handleIncoming(socket, data));

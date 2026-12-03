@@ -1,5 +1,7 @@
 # Status integrasi end-to-end (per 4/11/2026)
 
+> **HISTORICAL STATUS SNAPSHOT (RE-01G.3 alignment, 2026-11-16).** The downlink chain and test claims below record an earlier demo; they are not current acceptance for physical operation. Current source separates browser → BFF → gateway from backend REST → internal publisher → gateway. `medical-ws/src/ws/router.js` rejects nonzero movement, requires a single target, and treats targeted zero as an unconfirmed Stop attempt. SI robot has no hardware proof. See [device authentication](nevo-device-auth-contract.md), [controller safety](nevo-controller-safety-contract.md), and [hardware decisions](nevo-hardware-decisions.md). V13 PostgreSQL migration, full backend–gateway–BFF runtime, and controller safety remain **NOT TESTED/BLOCKED**.
+
 > Status tercatat berbasis bukti, bukan rencana. Sumber bukti:
 > `docs/testing-postman-simrs-web-monitoring.md` §G1–G4,
 > `medical-ws/e2e.mjs` (bridge→Kafka→WS + downlink + `/internal/robots`),

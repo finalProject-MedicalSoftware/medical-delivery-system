@@ -47,14 +47,15 @@ export const PRESCRIPTION_STATUS_LABELS: Record<PrescriptionStatus, string> = {
 /**
  * Transisi status pengantaran yang sah di server (UI + endpoint monitoring
  * memakai bagian/derive dari tabel yang sama). Satu-satunya jalur ke
- * HANDOVER_CONFIRMED adalah konfirmasi serah-terima manusia lewat
- * halaman /scan/[mrn]; monitoring/desktop TIDAK boleh melompat langsung.
+ * HANDOVER_CONFIRMED dipertahankan sebagai kontrak, tetapi tidak aktif melalui
+ * pengguna SIMRS maupun receiver NEVO tanpa bukti HMI sah (halaman /scan kini
+ * hanya halaman kompatibilitas read-only).
  */
 export const DELIVERY_TRANSITIONS: Partial<Record<DeliveryStatus, DeliveryStatus[]>> = {
   DELIVERY_REQUESTED: ["PENDING_INTEGRATION", "CANCELLED"],
   PENDING_INTEGRATION: ["IN_TRANSIT", "CANCELLED"],
   IN_TRANSIT: ["ARRIVED_AT_ROOM", "CANCELLED"],
-  // Serah-terima hanya dari scan QR, bukan tombol UI / lemparan monitoring.
+  // HANDOVER_CONFIRMED: edge historis, dikecualikan receiver mesin.
   // NOT_COLLECTED boleh dilaporkan robot/backend (timeout pengambilan); terminal.
   ARRIVED_AT_ROOM: ["HANDOVER_CONFIRMED", "NOT_COLLECTED"],
 };

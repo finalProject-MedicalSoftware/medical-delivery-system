@@ -6,6 +6,9 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -15,6 +18,19 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class SimrsClientServiceTest {
+
+    @Test
+    void freshnessUsesPollingTtlWithInclusiveBoundary() {
+        SimrsClientService service = new SimrsClientService("https://mock.invalid", "", true, false, 30);
+        Instant success = Instant.parse("2026-01-01T00:00:00Z");
+        service.setClockForTest(Clock.fixed(success.plusSeconds(59), ZoneOffset.UTC));
+        assertTrue(service.isFresh(success));
+        service.setClockForTest(Clock.fixed(success.plusSeconds(60), ZoneOffset.UTC));
+        assertTrue(service.isFresh(success));
+        service.setClockForTest(Clock.fixed(success.plusSeconds(61), ZoneOffset.UTC));
+        assertFalse(service.isFresh(success));
+        assertFalse(service.isFresh(null));
+    }
 
     @Test
     @DisplayName("Prohibit HANDOVER_CONFIRMED from monitoring service")
@@ -49,7 +65,7 @@ public class SimrsClientServiceTest {
         AtomicInteger calls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.createContext("/api/v1/monitoring/mapping", e -> respond(e, "application/yaml", "version: 1\nsource: simrs-dummy\nwards:\n  - code: W1\n    name: Ward 1\n    floor: 1\n    rooms:\n      - roomCode: R1\n        name: Room 1\n        beds: []\n" , calls));
-        server.createContext("/api/v1/monitoring/snapshot", e -> respond(e, "application/json", "{\"patients\":[],\"deliveries\":[],\"rooms\":[]}", calls));
+        server.createContext("/api/v1/monitoring/snapshot", e -> respond(e, "application/json", "{\"generatedAt\":\"" + java.time.Instant.now() + "\",\"patients\":[],\"deliveries\":[],\"rooms\":[]}", calls));
         server.createContext("/api/v1/monitoring/active-deliveries", e -> respond(e, "application/json", "{\"generatedAt\":\"2026-01-01T00:00:00Z\",\"count\":1,\"deliveries\":[{\"requestCode\":\"D1\",\"status\":\"IN_TRANSIT\"}]}", calls));
         server.start();
         try {
@@ -68,7 +84,7 @@ public class SimrsClientServiceTest {
         HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         String mapping = "version: 1\nsource: simrs-dummy\nwards:\n  - code: W1\n    name: Ward 1\n    floor: 1\n    rooms:\n      - roomCode: R1\n        name: Room 1\n        beds: []\n";
         server.createContext("/api/v1/monitoring/mapping", e -> { if (fail.get()) respondStatus(e, 503); else respond(e, "application/yaml", mapping, new AtomicInteger()); });
-        server.createContext("/api/v1/monitoring/snapshot", e -> { if (fail.get()) respondStatus(e, 503); else respond(e, "application/json", "{\"patients\":[],\"deliveries\":[],\"rooms\":[]}", new AtomicInteger()); });
+        server.createContext("/api/v1/monitoring/snapshot", e -> { if (fail.get()) respondStatus(e, 503); else respond(e, "application/json", "{\"generatedAt\":\"" + java.time.Instant.now() + "\",\"patients\":[],\"deliveries\":[],\"rooms\":[]}", new AtomicInteger()); });
         server.createContext("/api/v1/monitoring/active-deliveries", e -> { if (fail.get()) respondStatus(e, 503); else respond(e, "application/json", "{\"deliveries\":[{\"requestCode\":\"D1\"}]}", new AtomicInteger()); });
         server.start();
         try {
@@ -110,6 +126,52 @@ public class SimrsClientServiceTest {
     private static void respondStatus(HttpExchange exchange, int status) throws java.io.IOException {
         exchange.sendResponseHeaders(status, -1);
         exchange.close();
+    }
+
+    @Test
+    void rejectedSimrsWritePreservesHttpFailureInsteadOfSuccessMap() throws Exception {
+        for (int status : new int[] {400, 401, 403, 404, 409, 422}) {
+            AtomicInteger calls = new AtomicInteger();
+            HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+            server.createContext("/api/v1/monitoring/delivery-status", exchange -> {
+                calls.incrementAndGet(); respondStatus(exchange, status);
+            });
+            server.start();
+            try {
+                SimrsClientService service = new SimrsClientService(
+                        "http://localhost:" + server.getAddress().getPort(), "token", true, true, 30);
+                var failure = assertThrows(SimrsClientService.SimrsWriteRejectedException.class,
+                        () -> service.postDeliveryStatus("REQ-1", "PENDING_INTEGRATION", null, "key-1"));
+                assertEquals(status, failure.statusCode());
+                assertEquals(1, calls.get());
+            } finally { server.stop(0); }
+        }
+    }
+
+    @Test
+    void activeDeliveryCacheChangesOnlyAfterAllPagesSucceed() throws Exception {
+        AtomicBoolean failSecond = new AtomicBoolean(false);
+        HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/api/v1/monitoring/mapping", e -> respond(e, "application/yaml",
+                "version: 1\nsource: simrs-dummy\nwards:\n  - code: W1\n    name: Ward 1\n    floor: 1\n    rooms:\n      - roomCode: R1\n        name: Room 1\n        beds: []\n", new AtomicInteger()));
+        server.createContext("/api/v1/monitoring/snapshot", e -> respond(e, "application/json",
+                "{\"generatedAt\":\"" + Instant.now() + "\",\"patients\":[],\"deliveries\":[],\"rooms\":[]}", new AtomicInteger()));
+        server.createContext("/api/v1/monitoring/active-deliveries", e -> {
+            if (e.getRequestURI().getQuery().contains("cursor=")) {
+                if (failSecond.get()) respondStatus(e, 503);
+                else respond(e, "application/json", "{\"deliveries\":[{\"requestCode\":\"REQ-2\"}],\"nextCursor\":null,\"complete\":true}", new AtomicInteger());
+            } else respond(e, "application/json", "{\"deliveries\":[{\"requestCode\":\"REQ-1\"}],\"nextCursor\":\"page-2\",\"complete\":false}", new AtomicInteger());
+        });
+        server.start();
+        try {
+            SimrsClientService service = new SimrsClientService("http://localhost:" + server.getAddress().getPort(), "token", true, false, 30);
+            service.pollAll();
+            assertEquals(2, service.getActiveDeliveries().size());
+            failSecond.set(true);
+            service.pollAll();
+            assertEquals(2, service.getActiveDeliveries().size());
+            assertEquals("STALE", service.getConnectionStatus().get("code"));
+        } finally { server.stop(0); }
     }
 
     @Test

@@ -1,11 +1,13 @@
 package id.nevo.monitoring;
 
+import jakarta.servlet.http.HttpServletRequest;
 import id.nevo.monitoring.admin.SimrsAdminService;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -23,20 +25,27 @@ public class MissionApi {
     private final SimrsClientService simrsService;
     private final SimrsAdminService adminService;
     private final MissionPlanningService planningService;
+    private final ReauthenticationService reauthentication;
+    private final AccessAuditService accessAudit;
+    @Value("${nevo.hmi.clinical-enabled:false}")
+    private boolean hmiClinicalEnabled;
 
     @Autowired
-    public MissionApi(JdbcTemplate db, ObjectProvider<SimulatedRobotService> robotService, RobotAdapter robotAdapter, SimrsClientService simrsService, SimrsAdminService adminService, MissionPlanningService planningService) {
+    public MissionApi(JdbcTemplate db, ObjectProvider<SimulatedRobotService> robotService, RobotAdapter robotAdapter, SimrsClientService simrsService, SimrsAdminService adminService, MissionPlanningService planningService,
+                      ReauthenticationService reauthentication, AccessAuditService accessAudit) {
         this.db = db;
         this.robotService = robotService.getIfAvailable();
         this.robotAdapter = robotAdapter;
         this.simrsService = simrsService;
         this.adminService = adminService;
         this.planningService = planningService;
+        this.reauthentication = reauthentication;
+        this.accessAudit = accessAudit;
     }
 
     MissionApi(JdbcTemplate db, ObjectProvider<SimulatedRobotService> robotService, RobotAdapter robotAdapter,
                SimrsClientService simrsService, SimrsAdminService adminService) {
-        this(db, robotService, robotAdapter, simrsService, adminService, null);
+        this(db, robotService, robotAdapter, simrsService, adminService, null, null, null);
     }
 
     private RealMissionService realMissions;
@@ -60,6 +69,10 @@ public class MissionApi {
         if (req == null || req.command() == null || !ROBOT_COMMANDS.contains(req.command())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "command tidak dikenal");
         }
+        // These codes can change the medication mission lifecycle, so they cannot
+        // be granted as a technical-control shortcut to OPERATOR.
+        if ("CMD_CANCEL_MISSION".equals(req.command()) || "CMD_RETURN_TO_DOCK".equals(req.command()))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Gunakan workflow misi Farmasi");
         Integer count = db.queryForObject("SELECT count(*) FROM m_robot WHERE robot_id = ?", Integer.class, robotId);
         if (count == null || count == 0) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Robot tidak ditemukan");
@@ -85,21 +98,8 @@ public class MissionApi {
 
     @PostMapping("/missions")
     public Map<String, Object> createMission(@RequestBody MissionReq req, Authentication user) {
-        String simulationRegistration = db.queryForObject(
-                "SELECT registration_status FROM m_robot WHERE robot_id = 'NEVO-01'", String.class);
-        if ("DISABLED".equals(simulationRegistration) || "ARCHIVED".equals(simulationRegistration)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Robot simulasi tidak aktif");
-        }
-        if (req.waypointId() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "waypointId wajib diisi");
-        }
-        try {
-            return simulator().dispatchMission(req.waypointId(), req.roomCode(), user.getName(), req.requestCode(), req.compartmentNo());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        } catch (IllegalStateException e) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
-        }
+        throw new ResponseStatusException(HttpStatus.GONE,
+                "Gunakan manifest dengan item obat SIMRS yang disetujui apoteker");
     }
 
     @PostMapping("/missions/manifest")
@@ -112,6 +112,12 @@ public class MissionApi {
             "m.simulated, m.created_at, m.updated_at, m.manifest_id, m.manifest_sequence, m.patient_mrn, m.bed_id, m.mission_source, w.name as waypoint_name, w.x, w.y, " +
                     "(SELECT dc.compartment_no FROM t_delivery_compartment dc WHERE dc.mission_id = m.id " +
                     " ORDER BY dc.compartment_no LIMIT 1) as compartment_no, " +
+                    "(EXISTS (SELECT 1 FROM t_mission_delivery_request mr WHERE mr.mission_id=m.id) AND " +
+                    "NOT EXISTS (SELECT 1 FROM t_mission_delivery_request mr WHERE mr.mission_id=m.id AND " +
+                    "NOT EXISTS (SELECT 1 FROM h_mission_mock_handoff_evidence he WHERE he.mission_id=m.id " +
+                    "AND he.request_code=mr.request_code))) AS mock_handoff_confirmed, " +
+                    "EXISTS (SELECT 1 FROM h_mission_event ce WHERE ce.mission_id=m.id " +
+                    "AND ce.source='SIMRS_APPROVAL') AS approval_conflict, " +
                     "c.payload->'patient'->>'fullName' as patient_name, " +
                     "COALESCE(c.payload->'patient'->>'roomName', c.payload->>'roomName') as patient_room_name " +
                     "FROM t_mission m LEFT JOIN m_waypoint w ON m.waypoint_id = w.id " +
@@ -127,6 +133,16 @@ public class MissionApi {
         map.put("targetCoordinates", Map.of("x", rs.getDouble("x"), "y", rs.getDouble("y")));
         map.put("createdBy", rs.getString("created_by"));
         map.put("status", rs.getString("status"));
+        map.put("navigationStatus", rs.getString("status"));
+        map.put("handoffStatus", MissionLifecycleProjection.handoff(
+                rs.getString("status"), rs.getBoolean("mock_handoff_confirmed")));
+        map.put("handoffEvidence", rs.getBoolean("mock_handoff_confirmed") ? "SIMRS_DUMMY_MOCK" : "NONE");
+        // No controller/receiver evidence is integrated. Navigation and SIMRS mock handoff
+        // must never be presented as a confirmed physical medication receipt.
+        map.put("physicalDeliveryConfirmed", false);
+        map.put("bedsideStatus", "UNKNOWN");
+        map.put("approvalConflict", rs.getBoolean("approval_conflict"));
+        map.put("simrsSynchronizationStatus", rs.getString("request_code") == null ? "NOT_APPLICABLE" : "UNKNOWN");
         map.put("requestCode", rs.getString("request_code"));
         map.put("manifestId", rs.getObject("manifest_id"));
         map.put("manifestSequence", rs.getObject("manifest_sequence"));
@@ -144,7 +160,24 @@ public class MissionApi {
 
     @GetMapping("/missions")
     public List<Map<String, Object>> getMissions(@RequestParam(value = "limit", defaultValue = "50") int limit) {
-        return db.query(MISSION_SELECT + "ORDER BY m.created_at DESC LIMIT ?", MISSION_ROW, limit);
+        List<Map<String, Object>> missions = db.query(MISSION_SELECT + "ORDER BY m.created_at DESC LIMIT ?", MISSION_ROW, limit);
+        missions.forEach(this::enrichBedsideStatus);
+        return missions;
+    }
+
+    @GetMapping("/manifests/{manifestId}")
+    public Map<String, Object> getManifest(@PathVariable UUID manifestId) {
+        List<Map<String, Object>> stops = db.query(MISSION_SELECT +
+                "WHERE m.manifest_id=? ORDER BY m.manifest_sequence ASC NULLS LAST, m.id ASC",
+                MISSION_ROW, manifestId);
+        if (stops.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Manifest tidak ditemukan");
+        stops.forEach(this::enrichRequestStatuses);
+        stops.forEach(this::enrichBedsideStatus);
+        List<String> activation = db.queryForList(
+                "SELECT activation_status FROM t_manifest_request WHERE manifest_id=?", String.class, manifestId);
+        return Map.of("manifestId", manifestId, "status", MissionLifecycleProjection.manifest(stops),
+                "stops", stops, "physicalDeliveryConfirmed", false,
+                "activationStatus", activation.isEmpty() ? "UNKNOWN" : activation.get(0));
     }
 
     @GetMapping("/missions/{id}")
@@ -156,10 +189,18 @@ public class MissionApi {
         }
 
         Map<String, Object> mission = new LinkedHashMap<>(rows.get(0));
+        enrichRequestStatuses(mission);
+        enrichBedsideStatus(mission);
+        if (mission.get("manifestId") != null) {
+            var schedules = db.queryForList("SELECT id,scheduled_at,timezone,state,created_by " +
+                    "FROM t_scheduled_manifest WHERE manifest_id=?", mission.get("manifestId"));
+            if (!schedules.isEmpty()) mission.put("schedule", schedules.get(0));
+        }
 
         // Misi yang menunggu slot robot: tampilkan posisinya di antrian.
         if ("QUEUED".equals(mission.get("status"))) {
-            mission.put("queuePosition", simulator().queuePosition(id));
+            try { mission.put("queuePosition", simulator().queuePosition(id)); }
+            catch (IllegalArgumentException ignored) { /* status may have advanced after the detail read */ }
         }
 
         // Get mission events
@@ -176,6 +217,35 @@ public class MissionApi {
         );
         mission.put("events", events);
         return mission;
+    }
+
+    private void enrichRequestStatuses(Map<String, Object> mission) {
+        Object missionId = mission.get("id");
+        List<Map<String, Object>> requests = db.queryForList(
+                "SELECT mr.request_code AS \"requestCode\", " +
+                "EXISTS (SELECT 1 FROM h_mission_mock_handoff_evidence e WHERE e.mission_id=mr.mission_id " +
+                "AND e.request_code=mr.request_code) AS \"mockHandoffConfirmed\", " +
+                "COALESCE((SELECT o.state FROM t_simrs_outbound_sync o WHERE o.mission_id=mr.mission_id " +
+                "AND o.request_code=mr.request_code ORDER BY o.sequence_no DESC LIMIT 1),'NOT_STARTED') AS \"syncStatus\" " +
+                "FROM t_mission_delivery_request mr WHERE mr.mission_id=? ORDER BY mr.request_code", missionId);
+        mission.put("requestStatuses", requests);
+        if (requests.isEmpty()) return;
+        long confirmed = requests.stream().filter(row -> Boolean.TRUE.equals(row.get("mockHandoffConfirmed"))).count();
+        if (confirmed > 0 && confirmed < requests.size()) mission.put("handoffStatus", "PARTIAL_MOCK_HANDOFF");
+        String sync = requests.stream().anyMatch(row -> "NEEDS_RECONCILIATION".equals(row.get("syncStatus"))) ?
+                "NEEDS_RECONCILIATION" : requests.stream().allMatch(row -> "SUCCEEDED".equals(row.get("syncStatus"))) ?
+                "SYNCED_MOCK" : "PENDING_OR_UNKNOWN";
+        mission.put("simrsSynchronizationStatus", sync);
+    }
+
+    /** Observation only. No HMI event can promote physical delivery or SIMRS status. */
+    private void enrichBedsideStatus(Map<String, Object> mission) {
+        if (!hmiClinicalEnabled) return;
+        List<String> observations = db.queryForList(
+                "SELECT event_type FROM h_hmi_bedside_event WHERE stop_mission_id=? " +
+                        "ORDER BY recorded_at DESC,event_id DESC LIMIT 1", String.class, mission.get("id"));
+        if (!observations.isEmpty() && "HMI_PICKUP_TIMEOUT".equals(observations.get(0)))
+            mission.put("bedsideStatus", "PICKUP_UNCONFIRMED");
     }
 
     @PostMapping("/missions/{id}/cancel")
@@ -200,7 +270,8 @@ public class MissionApi {
     }
 
     @PostMapping("/integrations/simrs/sync")
-    public Map<String, Object> syncSimrs() {
+    public Map<String, Object> syncSimrs(Authentication actor) {
+        db.update("INSERT INTO h_simrs_sync_action(actor,action) VALUES (?,'MANUAL_SYNC')", actor.getName());
         simrsService.pollAll();
         return simrsService.getConnectionStatus();
     }
@@ -241,6 +312,8 @@ public class MissionApi {
     public Map<String, Object> updateDeliveryStatus(@RequestBody DeliveryStatusReq req) {
         try {
             return simrsService.postDeliveryStatus(req.requestCode(), req.toStatus(), req.note(), req.compartmentNo(), req.idempotencyKey());
+        } catch (SimrsClientService.SimrsWriteRejectedException e) {
+            throw new ResponseStatusException(org.springframework.http.HttpStatusCode.valueOf(e.statusCode()), e.getMessage());
         } catch (IllegalArgumentException e) {
             if (e.getMessage() != null && e.getMessage().contains("serah-terima")) {
                 throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage());
@@ -253,7 +326,7 @@ public class MissionApi {
         }
     }
 
-    // ── Admin endpoints (require ADMIN role — gate in SecurityConfiguration) ───
+    // Legacy path name; authorization follows the operation, not the word "admin".
 
     @GetMapping("/simrs/admin/config")
     public Map<String, Object> getSimrsAdminConfig() {
@@ -261,12 +334,15 @@ public class MissionApi {
     }
 
     @PostMapping("/simrs/admin/config")
-    public Map<String, Object> updateSimrsAdminConfig(@RequestBody Map<String, Object> patch, Authentication user) {
+    public Map<String, Object> updateSimrsAdminConfig(@RequestBody Map<String, Object> patch, Authentication user,
+                                                      HttpServletRequest request) {
+        reauthentication.consume(request, user, "SIMRS_CONFIG");
         String candidate = patch == null ? null : Objects.toString(patch.get("baseUrl"), null);
         try {
             simrsService.testConnection(candidate);
             Map<String, Object> config = adminService.updateConfig(patch, user.getName());
             simrsService.configurationChanged();
+            accessAudit.record(user.getName(), "SIMRS_CONFIG", "CONFIG", "SIMRS", "ACCEPTED");
             return config;
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
@@ -276,8 +352,9 @@ public class MissionApi {
     }
 
     @PatchMapping("/simrs/admin/config")
-    public Map<String, Object> patchSimrsAdminConfig(@RequestBody Map<String, Object> patch, Authentication user) {
-        return updateSimrsAdminConfig(patch, user);
+    public Map<String, Object> patchSimrsAdminConfig(@RequestBody Map<String, Object> patch, Authentication user,
+                                                     HttpServletRequest request) {
+        return updateSimrsAdminConfig(patch, user, request);
     }
 
     @PostMapping("/simrs/admin/config/test")
