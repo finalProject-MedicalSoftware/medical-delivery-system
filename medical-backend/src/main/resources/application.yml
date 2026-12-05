@@ -30,7 +30,9 @@ nevo:
     token: ${ROBOT_MAP_UPLOAD_TOKEN:}
   robot:
     mode: ${ROBOT_MODE:sim}
-    compartment-count: ${NEVO_COMPARTMENT_COUNT:6}
+    # Robot NEVO: 2 tray x 6 kompartemen (tray 1 = atas, kiri ke kanan); compartmentNo 0..11.
+    compartment-count: ${NEVO_COMPARTMENT_COUNT:12}
+    compartments-per-tray: ${NEVO_COMPARTMENTS_PER_TRAY:6}
     # Pose dock "x,y,yaw" (peta ROS). Kosong = robot tidak diperintah pulang otomatis setelah misi.
     home-base: ${NEVO_HOME_BASE:}
     mission-timeout-minutes: ${NEVO_MISSION_TIMEOUT_MINUTES:60}

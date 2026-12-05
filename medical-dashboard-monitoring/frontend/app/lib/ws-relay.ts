@@ -13,6 +13,7 @@ import { randomBytes } from 'crypto';
 import WebSocket from 'ws';
 import { wsBackendUrl, wsAuthToken } from './ws-config.server';
 import { getSession } from './ws-session';
+import { applyBootStatus } from './robot-roster';
 
 // ---- channel matching (mirror medical-ws/src/core/channels.js) ----
 export type Channel = { kind: 'all' | 'ward' | 'delivery' | 'robot'; code?: string };
@@ -32,7 +33,7 @@ function matches(item: any, channels: Channel[]): boolean {
 }
 
 // ---- roster cache (dari uplink robot: READY/POSITION/BATTERY/ERROR) ----
-export interface RosterEntry { robot_id: string; lastCode: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null; freshness?: 'FRESH' | 'STALE' | 'UNKNOWN'; sessionEpoch?: number; gatewayReceiveSequence?: number; sourceTimestamp?: string | null; gatewayReceivedAt?: string; }
+export interface RosterEntry { robot_id: string; lastCode: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; freshness?: 'FRESH' | 'STALE' | 'UNKNOWN'; sessionEpoch?: number; gatewayReceiveSequence?: number; sourceTimestamp?: string | null; gatewayReceivedAt?: string; }
 
 // ---- state relay di globalThis ----
 // Next (dev & prod) mem-bundle tiap route terpisah → module instance ws-relay
@@ -91,12 +92,17 @@ function trackRoster(frame: any): boolean {
   e.gatewayReceivedAt = typeof d.gatewayReceivedAt === 'string' ? d.gatewayReceivedAt : undefined;
   if (frame.code === 'POSITION') e.position = d;
   if (frame.code === 'BATTERY') e.battery = d.battery_percent ?? d.battery ?? null;
-  if (frame.code === 'READY') e.status = d.status === 'OFFLINE' ? 'OFFLINE' :
+  applyBootStatus(e, frame.code, d);
+  // READY robot_api dikirim berkala sejak boot; selama diagnostic belum lolos, status persiapan diutamakan.
+  if (frame.code === 'READY' && e.diag !== 'INITIALIZING' && e.diag !== 'FAILED') e.status = d.status === 'OFFLINE' ? 'OFFLINE' :
     d.device_authenticated === true ? (d.status || 'UNKNOWN') :
     // Robot melapor siap tetapi identitas perangkat belum terverifikasi: tampilkan apa adanya, bukan bukti aman gerak.
     d.ready === true ? 'READY_UNVERIFIED' : 'UNKNOWN';
   if ((frame.code === 'READY' || frame.code === 'MODE') && typeof d.mode === 'string') e.mode = d.mode;
-  if (frame.code === 'ERROR') e.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
+  if (frame.code === 'ERROR' && e.diag !== 'FAILED') e.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
+  if (frame.code === 'POSITION' && typeof d.mode === 'string') e.mode = d.mode;
+  // READY hanya dikirim robot saat konek; bila terlewat (relay/dashboard restart), telemetri segar = terhubung.
+  if (e.status === 'UNKNOWN' && frame.code !== 'READY' && frame.code !== 'ERROR') e.status = 'CONNECTED';
   state.roster.set(id, e);
   return true;
 }

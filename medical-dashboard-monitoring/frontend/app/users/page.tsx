@@ -5,6 +5,7 @@ import { PageHeading } from '../components/NevoUI';
 import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
 import { stepUp } from '../lib/step-up';
+import { confirmDialog } from '../components/Feedback';
 import {
   Users, UserPlus, Pencil, Trash2, Power, CheckCircle2, AlertOctagon, X,
 } from 'lucide-react';
@@ -127,8 +128,8 @@ export default function UsersPage() {
       .catch((err) => flash(setError, err.message));
   };
 
-  const remove = (r: Row) => {
-    if (!window.confirm(t.deleteConfirm)) return;
+  const remove = async (r: Row) => {
+    if (!(await confirmDialog({ title: t.deleteConfirm, danger: true, confirmText: 'Hapus' }))) return;
     setError(null);
     setSuccess(null);
     stepUp(request, 'USER_DELETE').then(() => request(`users/${r.id}`, { method: 'DELETE' }))

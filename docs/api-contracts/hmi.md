@@ -306,6 +306,17 @@ Semua perubahan **aditif**; klien lama yang mengabaikan field baru tetap jalan.
   (`identity.method = "not_required"`).
 - Sumber: SIMRS `GET /api/v1/monitoring/active-deliveries` → field `hmi`
   per delivery (`src/lib/hmi-brief.ts`).
+- `placement` (2026-12-04, aditif): `{ "tray": 1|2, "compartment": 1..6 }`. Tray 1 = atas,
+  tray 2 = bawah; kompartemen 1–6 dari kiri ke kanan (dilihat dari belakang robot). Backend menghitungnya dari
+  `compartmentNo` 0..11 (`tray = no/6 + 1`, `compartment = no%6 + 1`; env `NEVO_COMPARTMENT_COUNT=12`,
+  `NEVO_COMPARTMENTS_PER_TRAY=6`). HMI menampilkannya saat `WAITING_PICKUP` (denah tray, kotak pasien disorot) dan di
+  Mode Perawat. Nilai di luar rentang dibuang.
+- **Jalur kirim (mode real):** saat robot `GOAL_COMPLETE n`, backend (`RealMissionService.publishBrief`) mengambil
+  `items` + `hmi` dari cache SIMRS untuk semua requestCode misi ke-n, lalu `POST /internal/publish`
+  `{type:"HMI_BRIEF", data:{robot_id, sequence, items, patient?, scheduleUrl?, placement?}}`. Gateway
+  (`router.deliverHmiBrief`) meneruskannya sebagai frame `BRIEF` **hanya ke sesi UI hasil pairing** (`auth=device`);
+  relay dashboard (token bersama) tidak menerima. Tidak ke robot, tidak ke Kafka. Best effort: gagal tidak mengubah
+  status misi.
 - `scheduleUrl` membuka halaman publik `/jadwal/<code>`. Token HMAC berprefiks
   `jadwal:` dan berumur `SCHEDULE_TOKEN_TTL_SECONDS` (default 259200 = 3 hari).
   Halaman hanya menampilkan inisial, alergi, dan jadwal (tanpa nama/MRN).
@@ -416,3 +427,18 @@ Arah sebaliknya (3/12/2026): Mode Perawat punya tombol **"STOP DARURAT robot"** 
 mengirim downlink `EMERGENCY_STOP {reason:"HMI_PERAWAT"}` (aturan gateway di
 `robot-ws-tifa.md` §5c) dan sekaligus menampilkan layar henti darurat lokal sampai
 perawat menekan "Henti darurat sudah ditangani".
+
+
+### Tambahan 2026-12-04: state `MAPPING`
+Tablet masuk layar MAPPING (wajah fokus, radar, penghitung titik) bila `READY.mode` = mapping, `MAPPING_STATUS` diterima,
+`POSITION.mode` = MAPPING, atau `INIT READY` setelah `ACK MAPPING_START STARTED`. Setiap `ACK MAPPING_FLAG FLAGGED`
+menambah titik (label `goal_name` dari gateway, x/y dari POSITION terakhir) dan memicu kartu bendera + wajah senang ±2,4 dtk.
+Keluar: `ACK MAPPING_STOP STOPPED` → INIT (BOOTING) → `INIT READY`/`READY mode=nav` → IDLE. Tidak aktif selama misi (BUSY).
+
+
+### Tambahan 2026-12-04: E-stop dari web → tablet
+Gateway menyiarkan `EMERGENCY_STOP {robot_id, reason, source:"GATEWAY", from_ui}` ke semua sesi UI saat ada E-stop dari sesi UI mana pun
+(robot asli tidak memantulkan status henti). `Reset E-stop` yang terkirim ke robot disiarkan sebagai `ESTOP_RESET {robot_id, source:"GATEWAY"}`.
+Tablet keluar dari layar henti darurat HANYA pada `ESTOP_RESET`, `ACK ESTOP_RESET RESET`, atau "Selesai" perawat (READY berkala robot tiap 5 dtk tidak lagi mengakhirinya), langsung ke IDLE
+(atau MAPPING bila sesi mapping aktif) — tanpa INIT, karena robot tidak me-restart stack saat E-stop/reset (dibaca statis dari robot_api_node:
+tanpa handler EMERGENCY_STOP/ESTOP_RESET; INTERRUPT hanya membatalkan goal Nav2).

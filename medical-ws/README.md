@@ -36,7 +36,7 @@ Tablet tidak lagi memakai token bersama yang panjang. Admin membuat kode
 6 digit sekali, lalu tablet menukarnya dengan **token perangkat** miliknya sendiri:
 
 ```bash
-npm run pair -- TFUI5                     # kode 6 digit, berlaku PAIRING_TTL_SEC (bawaan 600 s)
+npm run pair -- TFUI5                     # kode 6 digit, berlaku PAIRING_TTL_SEC (bawaan 86400 s = 24 jam)
 npm run pair -- TFUI5 --ws=ws://IP:8081/ws/v1/deliveries   # + isi QR untuk dipindai tablet
 npm run pair -- --list                    # tablet terpasang
 npm run pair -- --revoke TFUI5            # cabut (sesi hidupnya ditutup 4002)

@@ -183,8 +183,13 @@ const pairing = {
     if (revoked) logger.info(`[Router] perangkat dicabut admin: ${uiId}`);
     return { revoked, closed };
   },
-  list() { return devices().list(); }
+  list() { return devices().list(); },
+  codes() { return devices().activeCodes(); }
 };
+
+// Label titik MAPPING_FLAG terakhir per robot: ACK FLAGGED robot tidak membawa goal_name, jadi gateway
+// menitipkannya (field tambahan `goal_name`) agar tablet/dashboard tahu titik mana yang baru ditandai.
+const pendingFlagLabel = new Map();
 
 async function handleUplink(socket, msg) {
   const session = sessionManager.get(socket);
@@ -196,11 +201,16 @@ async function handleUplink(socket, msg) {
   const gatewayReceivedAt = new Date().toISOString();
   const sourceTimestamp = typeof msg.data?.timestamp === 'string' ? msg.data.timestamp : null;
   const gatewayReceiveSequence = ++session.gatewayReceiveSequence;
+  const extra = {};
+  if (msg.code === 'ACK' && msg.data && msg.data.command_id === 'MAPPING_FLAG' && pendingFlagLabel.has(robotId)) {
+    if (!msg.data.goal_name) extra.goal_name = pendingFlagLabel.get(robotId);
+    pendingFlagLabel.delete(robotId);
+  }
   // Legacy timestamp remains gateway receive time; source time is preserved separately.
   const enriched = {
     code: msg.code,
     message_id: msg.message_id || generateMessageId(),
-    data: { ...msg.data, robot_id: robotId, timestamp: gatewayReceivedAt,
+    data: { ...msg.data, ...extra, robot_id: robotId, timestamp: gatewayReceivedAt,
       sourceTimestamp, gatewayReceivedAt, sessionEpoch: session.sessionEpoch,
       gatewayReceiveSequence, freshness: 'FRESH',
       device_authenticated: false }
@@ -221,6 +231,23 @@ function broadcastToUis(frame, robotId) {
       if (s.channels.has('all') || s.channels.has(`robot:${robotId}`)) send(sock, frame);
     }
   }
+}
+
+/**
+ * BRIEF dari backend (envelope HMI_BRIEF) ke tablet HMI: obat, identitas aman (mrnHash/inisial/alergi), letak tray.
+ * Hanya sesi UI hasil pairing (auth device). Relay dashboard (token bersama) tidak menerima data pasien ini.
+ * Tablet memfilter sendiri berdasarkan robot_id. Tidak diteruskan ke robot maupun Kafka.
+ */
+function deliverHmiBrief(data) {
+  if (!data || typeof data !== 'object' || typeof data.robot_id !== 'string' || !data.robot_id
+      || !Array.isArray(data.items) || data.items.length === 0) return { ok: false, reason: 'INVALID_BRIEF' };
+  const frame = { code: 'BRIEF', data };
+  let sent = 0;
+  for (const [sock, s] of sessionManager.sessions) {
+    if (s.identity && s.identity.type === 'UI' && s.identity.auth === 'device') { send(sock, frame); sent += 1; }
+  }
+  logger.info(`[Router] BRIEF seq=${data.sequence} robot=${data.robot_id} -> ${sent} tablet terpasang`);
+  return { ok: true, sent };
 }
 
 /**
@@ -332,6 +359,11 @@ async function handleUIDownlink(socket, msg) {
     const eligible = await registry.lookup(target);
     if (!eligible.ok) return send(socket, { code: 'ERROR', data: { error: eligible.reason } });
   }
+  // E-stop dari web/tablet juga diumumkan ke semua sesi UI (tablet HMI menampilkan layar henti darurat),
+  // karena robot asli tidak memantulkan status henti (belum ada handler EMERGENCY_STOP, rencana R2).
+  if (msg.code === 'EMERGENCY_STOP') {
+    broadcastToUis({ code: 'EMERGENCY_STOP', data: { robot_id: target, reason: typeof msg.data?.reason === 'string' ? msg.data.reason.slice(0, 80) : 'WEB', source: 'GATEWAY', from_ui: session.identity.id, timestamp: new Date().toISOString() } }, target);
+  }
   const sock = sessionManager.getRobot(target);
   if (!sock) return send(socket, { code: 'ERROR', data: { error: 'ROBOT_OFFLINE', robot_id: target } });
   if (msg.code === 'EMERGENCY_STOP') {
@@ -342,6 +374,9 @@ async function handleUIDownlink(socket, msg) {
   const frame = uiFrame(msg.code, { ...msg.data, robot_id: target }, teleopCfg());
   if (!frame) return send(socket, { code: 'ERROR', data: { error: 'INVALID_PARAMS', robot_id: target } });
   const delivered = send(sock, frame);
+  // Reset E-stop: robot asli tidak me-restart stack (tanpa INIT), jadi tablet diberi tahu agar kembali ke wajah biasa.
+  if (delivered && msg.code === 'ESTOP_RESET') broadcastToUis({ code: 'ESTOP_RESET', data: { robot_id: target, source: 'GATEWAY', from_ui: session.identity.id, timestamp: new Date().toISOString() } }, target);
+  if (delivered && msg.code === 'MAPPING_FLAG' && frame.data && typeof frame.data.goal_name === 'string') pendingFlagLabel.set(target, frame.data.goal_name.slice(0, 80));
   send(socket, {
     code: isTargetedStop(msg.code, msg.data) ? 'STOP_DELIVERY' : 'DOWNLINK_SENT',
     data: { robot_id: target, sent: msg.code, outcome: delivered ? 'SENT_UNCONFIRMED' : 'UNKNOWN' }
@@ -474,5 +509,5 @@ async function handleIncoming(socket, rawData) {
   }
 }
 
-module.exports = { handleIncoming, handleDisconnect, sendError, send, deliverRobotCommand, pairing,
+module.exports = { handleIncoming, handleDisconnect, sendError, send, deliverRobotCommand, deliverHmiBrief, pairing,
   _internal: { setDeviceRegistry: (r) => { deviceRegistry = r; } } };

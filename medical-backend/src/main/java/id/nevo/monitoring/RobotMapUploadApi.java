@@ -104,10 +104,11 @@ public class RobotMapUploadApi {
                     ((Number) origin.get(0)).doubleValue(), ((Number) origin.get(1)).doubleValue(),
                     ((Number) origin.get(2)).doubleValue(), width, height);
             if (!inside) { skipped++; continue; }
-            // Label "RUANG:BED" / "RUANG" dari panel mapping web → kaitkan bila valid di direktori SIMRS & belum dipakai.
-            String[] rb = roomBed(flagNames.get(i));
+            // Label "RUANG:NOMOR_BED" / "RUANG" dari panel mapping web → kaitkan bila valid di direktori SIMRS & belum dipakai.
+            // Nomor bed (mis. "A") diubah ke id bed SIMRS agar cocok dengan validasi waypoint dan dispatch misi.
+            String[] rb = resolveRoomBed(roomBed(flagNames.get(i)));
             String key = rb == null ? null : rb[0] + "|" + Objects.toString(rb[1], "");
-            if (rb != null && (usedKeys.contains(key) || !inSimrsDirectory(rb[0], rb[1]))) rb = null;
+            if (rb != null && usedKeys.contains(key)) rb = null;
             if (rb != null) { usedKeys.add(key); linked++; }
             db.update("INSERT INTO m_waypoint(id,map_id,room_code,bed_id,name,x,y,yaw,enabled,created_by,updated_at) VALUES (?,?,?,?,?,?,?,?,true,?,now())",
                     UUID.randomUUID(), mapId, rb == null ? null : rb[0], rb == null ? null : rb[1], flagNames.get(i), f[0], f[1], f[2], ACTOR);
@@ -125,11 +126,17 @@ public class RobotMapUploadApi {
         return m.matches() ? new String[]{m.group(1), m.group(2)} : null;
     }
 
-    private boolean inSimrsDirectory(String room, String bed) {
-        Integer n = bed == null
-                ? db.queryForObject("SELECT count(*) FROM m_simrs_room_directory WHERE room_code=? AND available=true", Integer.class, room)
-                : db.queryForObject("SELECT count(*) FROM m_simrs_room_directory r, jsonb_array_elements(r.beds) b WHERE r.room_code=? AND r.available=true AND b->>'id'=?", Integer.class, room, bed);
-        return n != null && n > 0;
+    /** {room, bedId|null} bila ruang (dan bed: id atau nomor) ada di direktori SIMRS aktif; selain itu null. */
+    private String[] resolveRoomBed(String[] rb) {
+        if (rb == null) return null;
+        if (rb[1] == null) {
+            Integer n = db.queryForObject("SELECT count(*) FROM m_simrs_room_directory WHERE room_code=? AND available=true", Integer.class, rb[0]);
+            return n != null && n > 0 ? rb : null;
+        }
+        List<String> ids = db.queryForList("SELECT b->>'id' FROM m_simrs_room_directory r, jsonb_array_elements(r.beds) b " +
+                "WHERE r.room_code=? AND r.available=true AND b->>'id' IS NOT NULL AND (b->>'id'=? OR b->>'number'=? OR b->>'bedNumber'=?)",
+                String.class, rb[0], rb[1], rb[1], rb[1]);
+        return ids.size() == 1 ? new String[]{rb[0], ids.get(0)} : null;
     }
 
     private List<JsonNode> parseDestinations(String raw) {

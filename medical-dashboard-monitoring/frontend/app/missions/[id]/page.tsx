@@ -6,6 +6,7 @@ import { notFound, useParams } from 'next/navigation';
 import { useApp } from '../../components/AppShell';
 import { useLanguage } from '../../components/LanguageProvider';
 import { PageHeading } from '../../components/NevoUI';
+import { confirmDialog } from '../../components/Feedback';
 import { statusPillClass, missionStatusLabel } from '../../lib/mission-status';
 import { ArrowLeft, Navigation, Ban, Clock, User, MapPin, KeyRound, Bot, RefreshCw, Package } from 'lucide-react';
 
@@ -46,7 +47,7 @@ export default function MissionDetailPage() {
   if (!validId) notFound();
 
   const cancelMission = async () => {
-    if (!window.confirm(t.cancelConfirm)) return;
+    if (!(await confirmDialog({ title: t.cancelConfirm, danger: true, confirmText: 'Batalkan misi', cancelText: 'Kembali' }))) return;
     setBusy(true);
     try {
       await request(`missions/${id}/cancel`, { method: 'POST' });

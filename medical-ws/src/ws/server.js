@@ -164,6 +164,12 @@ async function handlePublish(req, res) {
     return send(202, { accepted: true, outcome: delivery.reason });
   }
 
+  if (envelope.type === 'HMI_BRIEF') {
+    const r = router.deliverHmiBrief(envelope.data);
+    if (!r.ok) return send(400, { error: r.reason });
+    return send(202, { accepted: true, delivered: r.sent });
+  }
+
   const result = handleEnvelope(envelope);
   if (!result.ok) return send(400, { error: result.reason });
 
@@ -187,7 +193,7 @@ function handleListRobots(req, res) {
 /**
  * Pairing tablet HMI (kontrak robot-ws-tifa.md §3a), header x-internal-secret:
  *   POST   /internal/pairing          {ui_id}  -> 201 {ui_id, code, expires_at}
- *   GET    /internal/pairing                   -> 200 {devices:[...]}  (tanpa hash token)
+ *   GET    /internal/pairing                   -> 200 {devices:[...], codes:[{ui_id,code,expires_at,attempts_left}]}  (tanpa hash token)
  *   DELETE /internal/pairing/<ui_id>           -> 200 {revoked, closed}
  */
 async function handlePairing(req, res) {
@@ -197,7 +203,7 @@ async function handlePairing(req, res) {
   };
   if (!secretOk(req.headers['x-internal-secret'])) return send(401, { error: 'UNAUTHORIZED' });
   const url = new URL(req.url, 'http://x');
-  if (url.pathname === '/internal/pairing' && req.method === 'GET') return send(200, { devices: router.pairing.list() });
+  if (url.pathname === '/internal/pairing' && req.method === 'GET') return send(200, { devices: router.pairing.list(), codes: router.pairing.codes() });
   if (url.pathname === '/internal/pairing' && req.method === 'POST') {
     let body;
     try { body = JSON.parse((await readBody(req, 4096)) || '{}'); } catch { return send(400, { error: 'INVALID_JSON' }); }

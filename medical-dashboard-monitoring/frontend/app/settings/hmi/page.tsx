@@ -6,6 +6,8 @@ import { PageHeading } from '../../components/NevoUI';
 import { useApp } from '../../components/AppShell';
 import { stepUp } from '../../lib/step-up';
 import { csrfHeaders } from '../../lib/csrf';
+import { confirmDialog } from '../../components/Feedback';
+import { PairingPanel } from '../system/PairingPanel';
 
 type Device = {
   deviceId: string; robotId: string; status: 'PENDING' | 'ACTIVE' | 'REVOKED';
@@ -79,10 +81,10 @@ export default function HmiDevicesPage() {
 
   const act = async (device: Device, action: 'approve' | 'revoke') => {
     if (busy) return;
-    const instruction = action === 'approve'
-      ? `Bandingkan fingerprint berikut dengan yang tampil pada HMI FISIK sebelum menyetujui:\n${device.fingerprint}\n\nRobot: ${device.robotId}. Apakah benar cocok?`
-      : `Cabut perangkat ${device.deviceId} dari robot ${device.robotId}? Seluruh sesi perangkat akan dicabut.`;
-    if (!window.confirm(instruction)) return;
+    const ok = await confirmDialog(action === 'approve'
+      ? { title: 'Setujui pairing?', message: `Bandingkan fingerprint berikut dengan yang tampil pada HMI FISIK:\n${device.fingerprint}\n\nRobot: ${device.robotId}. Apakah benar cocok?`, confirmText: 'Cocok, setujui' }
+      : { title: `Cabut perangkat ${device.deviceId}?`, message: `Seluruh sesi perangkat di robot ${device.robotId} akan dicabut.`, danger: true, confirmText: 'Cabut' });
+    if (!ok) return;
     setBusy(true); setError(''); setMessage('');
     try {
       await stepUp(hmiRequest, 'HMI_PAIR');
@@ -101,6 +103,8 @@ export default function HmiDevicesPage() {
     <PageHeading title="Perangkat HMI" description="Daftarkan, periksa fingerprint, setujui, dan cabut perangkat yang terikat ke robot." actions={<Link href="/settings" className="btn-secondary">Kembali</Link>} />
     {message && <p role="status" className="glass-panel p-3 text-sm text-success">{message}</p>}
     {error && <p role="alert" className="glass-panel p-3 text-sm text-error">{error}</p>}
+    {/* Pairing kode 6 digit lewat gateway: tidak bergantung pada integrasi HMI backend (kunci P-256) di bawah. */}
+    <PairingPanel />
     {availability === null && !error && <p className="text-sm txt-sec">Memeriksa ketersediaan HMI…</p>}
     {availability && (availability.connectionConfigured === false || !availability.integrationEnabled) && <section className="glass-panel p-5 space-y-2">
       <h2 className="font-semibold">Integrasi HMI belum tersedia</h2>

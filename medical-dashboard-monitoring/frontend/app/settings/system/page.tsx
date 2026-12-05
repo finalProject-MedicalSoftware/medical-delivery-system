@@ -14,7 +14,6 @@ import { useApp } from '../../components/AppShell';
 import { csrfHeaders } from '../../lib/csrf';
 import { stepUp } from '../../lib/step-up';
 import { Save, Settings } from 'lucide-react';
-import { PairingPanel } from './PairingPanel';
 
 type Endpoints = { simrsUrl: string; wsUrl: string };
 type Identity = { uiId: string; robotId?: string; mapId?: number };
@@ -145,7 +144,6 @@ export default function SettingsPage() {
         </button>
       </section>
 
-      <PairingPanel />
     </div>
   );
 }

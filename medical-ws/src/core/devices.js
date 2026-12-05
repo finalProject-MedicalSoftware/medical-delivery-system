@@ -1,7 +1,7 @@
 /**
  * Pairing perangkat UI (tablet HMI) — kontrak docs/api-contracts/robot-ws-tifa.md §3a.
  *
- * - Kode pairing: 6 digit acak (crypto), sekali pakai, TTL, gugur setelah N salah.
+ * - Kode pairing: 6 digit acak (crypto), sekali pakai, TTL (bawaan 24 jam), gugur setelah N salah.
  *   Hanya di memori (hilang saat gateway restart) dan TIDAK pernah ditulis ke log.
  * - Token perangkat: 32 byte acak (base64url). Yang disimpan hanya sha256-nya,
  *   bersama ui_id + instance_id, di file JSON (DEVICES_FILE, mode 0600).
@@ -27,7 +27,7 @@ class DeviceRegistry {
   /**
    * @param {{file: string, ttlMs?: number, maxAttempts?: number, now?: () => number}} opts
    */
-  constructor({ file, ttlMs = 600_000, maxAttempts = 5, now = Date.now }) {
+  constructor({ file, ttlMs = 86_400_000, maxAttempts = 5, now = Date.now }) {
     this.file = file;
     this.ttlMs = ttlMs;
     this.maxAttempts = maxAttempts;
@@ -105,6 +105,20 @@ class DeviceRegistry {
     if (!this.devices.delete(uiId)) return false;
     this.save();
     return true;
+  }
+
+  /**
+   * Kode yang masih berlaku (untuk admin/dashboard OPERATOR, agar kode 24 jam bisa ditampilkan lagi setelah muat ulang).
+   * Kode kedaluwarsa dibuang di sini.
+   */
+  activeCodes() {
+    const t = this.now();
+    const out = [];
+    for (const [ui_id, c] of this.codes) {
+      if (t > c.expiresAt) { this.codes.delete(ui_id); continue; }
+      out.push({ ui_id, code: c.code, expires_at: new Date(c.expiresAt).toISOString(), attempts_left: this.maxAttempts - c.attempts });
+    }
+    return out;
   }
 
   /** Daftar perangkat terpasang untuk admin/dashboard (tanpa hash token). */

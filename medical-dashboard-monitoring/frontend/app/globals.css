@@ -366,12 +366,10 @@ input[type=checkbox], input[type=range] { accent-color: var(--accent); }
 .robot-preview figcaption { font-size: 12px; color: var(--text-secondary); text-align: center; margin-top: 16px; }
 .direction-pad { display: grid; grid-template-columns: repeat(3, minmax(0, 80px)); grid-template-rows: repeat(3, 80px); gap: clamp(8px, 1.5vw, 14px); justify-content: center; margin: 30px 0; width: 100%; }
 .direction-pad button { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 5px; border-radius: 20px; padding: 8px; background: #FAFAFC; box-shadow: 0 3px 5px #1b1d2712; touch-action: none; user-select: none; }
-.direction-pad button:nth-child(1) { grid-column: 2; }
-.direction-pad button:nth-child(2) { grid-column: 1; grid-row: 2; }
-.direction-pad button:nth-child(3) { grid-column: 3; grid-row: 2; }
-.direction-pad button:nth-child(4) { grid-column: 2; grid-row: 3; }
+/* Urutan DOM = Q W E / A Stop D / Z S C (grid 3×3 mengalir); Stop di tengah. */
 .direction-pad button:nth-child(5) { grid-column: 2; grid-row: 2; background: var(--accent-muted); color: var(--accent); }
 .direction-pad svg { width: 28px; height: 28px; }
+.direction-pad button.is-pressed { background: var(--accent); color: #fff; transform: scale(0.94); box-shadow: inset 0 3px 6px #0003; }
 .direction-pad button { font-size: 12px; }
 .robots-workspace { display: flex; flex-direction: column; gap: 16px; }
 .robots-workspace > .robot-control-grid { order: 1; }
@@ -515,3 +513,46 @@ input[type=checkbox], input[type=range] { accent-color: var(--accent); }
   .activity-page .page-heading-art { width: 145px; top: 37px; right: -10px; }
   .activity-stats .stat-card { padding: 14px 10px; }
 }
+
+/* ============================================================
+   DIALOG & TOAST APLIKASI (components/Feedback.tsx)
+   ============================================================ */
+.fb-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 1rem; background: rgba(27, 29, 39, .42); backdrop-filter: blur(3px); animation: fb-fade .15s ease-out; }
+.fb-dialog { width: min(440px, 100%); padding: 1.25rem; animation: fb-pop .18s cubic-bezier(.2, .9, .3, 1.2); }
+.fb-icon { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 12px; flex-shrink: 0; background: var(--accent-muted); color: var(--text-accent); }
+.fb-icon.is-danger { background: #FEE2E2; color: #B91C1C; }
+.fb-toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 95; display: flex; flex-direction: column; gap: .5rem; width: min(380px, calc(100vw - 2rem)); pointer-events: none; }
+.fb-toast { pointer-events: auto; display: flex; align-items: flex-start; gap: .6rem; padding: .75rem .85rem; border-radius: 14px; background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border-color); border-left-width: 4px; box-shadow: 0 10px 30px rgba(27, 29, 39, .14); animation: fb-slide .2s ease-out; }
+.fb-toast.is-info { border-left-color: var(--color-info); }
+.fb-toast.is-info svg:first-child { color: var(--color-info); }
+.fb-toast.is-success { border-left-color: var(--color-success); }
+.fb-toast.is-success svg:first-child { color: var(--color-success); }
+.fb-toast.is-warning { border-left-color: var(--color-warning); }
+.fb-toast.is-warning svg:first-child { color: var(--color-warning); }
+.fb-toast.is-error { border-left-color: var(--color-error); }
+.fb-toast.is-error svg:first-child { color: var(--color-error); }
+.fb-x { color: var(--text-secondary); padding: 2px; border-radius: 6px; }
+.fb-x:hover { background: var(--bg-elevated); }
+@keyframes fb-fade { from { opacity: 0; } }
+@keyframes fb-pop { from { opacity: 0; transform: translateY(8px) scale(.97); } }
+@keyframes fb-slide { from { opacity: 0; transform: translateX(16px); } }
+@media (prefers-reduced-motion: reduce) { .fb-backdrop, .fb-dialog, .fb-toast { animation: none; } }
+
+/* ============================================================
+   MAPPING BERTAHAP (robots/MappingPanel.tsx)
+   ============================================================ */
+.map-live { display: inline-flex; align-items: center; gap: .4rem; padding: .25rem .65rem; border-radius: 999px; font-size: .75rem; font-weight: 700; background: rgba(16, 185, 129, .12); color: #047857; }
+.map-live.is-wait { background: rgba(245, 158, 11, .14); color: #B45309; }
+.map-live-dot { width: .5rem; height: .5rem; border-radius: 999px; background: var(--color-success); box-shadow: 0 0 0 0 rgba(16, 185, 129, .6); animation: map-pulse 1.6s infinite; }
+@keyframes map-pulse { 70% { box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); } 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); } }
+.map-card { display: flex; flex-direction: column; gap: .6rem; padding: .9rem 1rem; border-radius: 14px; background: var(--bg-elevated); border: 1px solid var(--border-color); }
+.map-card-title { display: flex; align-items: center; gap: .4rem; font-size: .8rem; font-weight: 700; color: var(--text-main); }
+.map-chip { display: inline-flex; align-items: center; gap: .3rem; padding: .2rem .55rem; border-radius: 999px; font-size: .72rem; font-family: var(--font-mono); background: var(--bg-card); border: 1px solid var(--border-color); color: var(--text-main); }
+.map-chip svg { color: var(--color-success); }
+.map-chip.is-ok { background: rgba(16, 185, 129, .12); border-color: transparent; color: #047857; font-family: var(--font-sans); font-weight: 700; }
+.map-step { display: flex; align-items: flex-start; gap: .6rem; opacity: .55; }
+.map-step.is-done, .map-step.is-active { opacity: 1; }
+.map-step-icon { color: var(--text-secondary); margin-top: 1px; }
+.map-step.is-done .map-step-icon { color: var(--color-success); }
+.map-step.is-active .map-step-icon { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .map-live-dot { animation: none; } }

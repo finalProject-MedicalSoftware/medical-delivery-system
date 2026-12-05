@@ -13,15 +13,15 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import { useLanguage } from '../components/LanguageProvider';
-import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Square } from 'lucide-react';
+import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, ArrowUpLeft, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Square } from 'lucide-react';
 import { useApp } from '../components/AppShell';
-import { countOnlineRobots } from '../lib/robot-roster';
+import { countOnlineRobots, applyBootStatus } from '../lib/robot-roster';
 import { csrfHeaders } from '../lib/csrf';
+import MappingPanel from './MappingPanel';
 
-type RosterEntry = { robot_id: string; lastCode: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null };
+type RosterEntry = { robot_id: string; lastCode: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; initSince?: number };
 type Vec = { linear: number; angular: number };
 type LogItem = { at: number; robot: string; code: string; text: string; bad: boolean };
-type Room = { roomCode: string; name?: string; beds?: { id?: string; label?: string; name?: string }[] };
 
 // Pola TIFA TeleopDpad: ramp naik/turun, kirim ulang selama ditahan (twist_mux robot timeout 0.5 s).
 const ACCEL = [0.25, 0.5, 0.75, 1];
@@ -29,8 +29,7 @@ const DECEL = [0.75, 0.5, 0.25];
 const TICK_MS = 150;
 // Fraksi dari batas gateway TELEOP_MAX_LINEAR/ANGULAR. Default pelan untuk uji pertama.
 const SPEEDS = { slow: 0.5, normal: 1 } as const;
-const LOG_CODES = new Set(['ACK', 'ERROR', 'MAPPING_STATUS', 'MAPPING_DONE', 'GOAL_COMPLETE', 'ROBOT_STUCK', 'EXPRESSION']);
-const NAME_RE = /^[A-Za-z0-9_.-]{1,60}$/;
+const LOG_CODES = new Set(['INIT', 'ACK', 'ERROR', 'MAPPING_STATUS', 'MAPPING_DONE', 'GOAL_COMPLETE', 'ROBOT_STUCK', 'EXPRESSION', 'EMERGENCY_STOP', 'ESTOP_RESET']);
 
 function describe(f: any): LogItem {
   const d = f.data || {};
@@ -54,18 +53,34 @@ function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
     mode: old?.mode,
     position: old?.position ?? null,
     battery: old?.battery ?? null,
+    diag: old?.diag,
+    initMessage: old?.initMessage,
+    initSince: old?.initSince,
   };
   const d = f.data || {};
   if (f.code === 'POSITION') next.position = d;
   if (f.code === 'BATTERY') next.battery = d.battery_percent ?? d.battery ?? null;
-  if (f.code === 'READY') next.status = d.status === 'OFFLINE' ? 'OFFLINE' :
+  applyBootStatus(next, f.code, d);
+  if (next.diag === 'INITIALIZING' && !next.initSince) next.initSince = Date.now();
+  if (next.diag !== 'INITIALIZING') next.initSince = undefined;
+  if (f.code === 'READY' && next.diag !== 'INITIALIZING' && next.diag !== 'FAILED') next.status = d.status === 'OFFLINE' ? 'OFFLINE' :
     d.device_authenticated === true ? (d.status || 'UNKNOWN') : d.ready === true ? 'READY_UNVERIFIED' : 'UNKNOWN';
-  if (f.code === 'MAPPING_STATUS' && typeof d.mode === 'string') next.mode = d.mode;
+  if ((f.code === 'MAPPING_STATUS' || f.code === 'POSITION') && typeof d.mode === 'string') next.mode = d.mode;
+  // READY hanya dikirim robot saat konek; bila terlewat (mis. dashboard restart), telemetri segar = terhubung.
+  if (next.status === 'UNKNOWN' && f.code !== 'READY' && f.code !== 'ERROR') next.status = 'CONNECTED';
   if (f.code === 'READY' && typeof d.mode === 'string') next.mode = d.mode;
   if (f.code === 'MODE' && typeof d.mode === 'string') next.mode = d.mode;
-  if (f.code === 'ERROR') next.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
+  if (f.code === 'ERROR' && next.diag !== 'FAILED') next.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
   return [...list.filter((x) => x.robot_id !== id), next].sort((a, b) => a.robot_id.localeCompare(b.robot_id));
 }
+
+/** Vektor unit per tombol keyboard teleop (W/S maju-mundur, A/D putar, Q/E/Z/C serong). */
+const TELEOP_KEYS: Record<string, Vec> = {
+  w: { linear: 1, angular: 0 }, s: { linear: -1, angular: 0 },
+  a: { linear: 0, angular: 1 }, d: { linear: 0, angular: -1 },
+  q: { linear: 1, angular: 1 }, e: { linear: 1, angular: -1 },
+  z: { linear: -1, angular: -1 }, c: { linear: -1, angular: 1 },
+};
 
 export default function RobotsPage() {
   const { user, selectedRobotId, selectRobot } = useApp();
@@ -80,14 +95,10 @@ export default function RobotsPage() {
   const [streamError, setStreamError] = useState('');
   const [actionError, setActionError] = useState('');
   const [targetId, setTargetId] = useState('');
-  const [mapId, setMapId] = useState('');
   const [sending, setSending] = useState(false);
   const [log, setLog] = useState<LogItem[]>([]);
-  const [rooms, setRooms] = useState<Room[]>([]);
-  const [flagRoom, setFlagRoom] = useState('');
-  const [flagBed, setFlagBed] = useState('');
-  const [flagName, setFlagName] = useState('');
-  const [mapName, setMapName] = useState('');
+  // Frame robot diteruskan ke panel mapping (satu EventSource untuk halaman ini).
+  const frameBus = useRef<((f: any) => void) | null>(null);
   const [speed, setSpeed] = useState<keyof typeof SPEEDS>('slow');
   const speedRef = useRef<number>(SPEEDS.slow);
   speedRef.current = SPEEDS[speed];
@@ -112,6 +123,7 @@ export default function RobotsPage() {
       else if (item?.code && item.data?.robot_id) {
         if (relayConnectedRef.current) setRoster((cur) => applyFrame(cur, item));
         if (LOG_CODES.has(item.code)) setLog((cur) => [describe(item), ...cur].slice(0, 30));
+        frameBus.current?.(item);
       }
       else if (item?.error) setStreamError(item.error);
     };
@@ -124,11 +136,6 @@ export default function RobotsPage() {
       .then((r) => (r.ok ? r.json() : []))
       .then((data) => setRegistry(Array.isArray(data) ? data : []))
       .catch(() => {}); // registry gagal → fallback roster live saja (ponytail: tanpa retry UI)
-    // Ruang/bed SIMRS untuk menamai titik flag saat mapping (label "RUANG:BED" dipetakan backend saat unggah).
-    fetch('/api/proxy/rooms', { credentials: 'include', cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((data) => setRooms(Array.isArray(data) ? data.filter((x: Room) => x?.roomCode) : []))
-      .catch(() => {});
   }, []);
 
   const target = roster.find((r) => r.robot_id === targetId) || null;
@@ -166,6 +173,13 @@ export default function RobotsPage() {
   const generation = useRef(0);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const [controlUncertain, setControlUncertain] = useState(false);
+  // Tombol arah yang sedang ditekan (klik/sentuh atau WASD) untuk umpan balik visual.
+  const [pressed, setPressed] = useState<string[]>([]);
+  const syncPressed = () => {
+    const next = Array.from(held.current.keys());
+    // Hindari render ulang tiap tick ticker bila tidak ada perubahan.
+    setPressed((cur) => (cur.length === next.length && cur.every((k, i) => k === next[i]) ? cur : next));
+  };
   const sendRef = useRef(postCommand);
   sendRef.current = postCommand;
   const inflight = useRef(0);
@@ -181,7 +195,7 @@ export default function RobotsPage() {
       if (moving && (epoch !== generation.current || !gate.current.canMove || gate.current.targetId !== robotId || !navigator.onLine)) return;
       if (!moving && (!gate.current.connected || !navigator.onLine)) { setControlUncertain(true); return; }
       const delivered = await sendRef.current('TELEOP', vec, robotId, true);
-      if (!moving && !delivered) setControlUncertain(true);
+      if (!moving) setControlUncertain(!delivered);
     }).catch(() => { setControlUncertain(true); }).finally(() => { inflight.current -= 1; });
   };
   const sendMoving = (v: Vec, factor: number) => {
@@ -193,6 +207,7 @@ export default function RobotsPage() {
     const robotId = activeTarget.current;
     const hadMotion = held.current.size > 0 || lastSent.current.linear !== 0 || lastSent.current.angular !== 0;
     held.current.clear();
+    syncPressed();
     lastSent.current = { linear: 0, angular: 0 };
     dir.current = { linear: 0, angular: 0 };
     ramp.current = 0;
@@ -210,10 +225,12 @@ export default function RobotsPage() {
     if (!gate.current.canMove || !gate.current.targetId || !navigator.onLine || document.hidden) return;
     if (!activeTarget.current) activeTarget.current = gate.current.targetId;
     held.current.set(id, v);
+    syncPressed();
   };
   const removeVec = (id: string) => {
     if (!held.current.has(id)) return;
     held.current.delete(id);
+    syncPressed();
     if (held.current.size > 0) return;
     // Lepas semua tombol: ramp turun di ticker lalu nol (pola TIFA). Stop/E-stop/blur tetap langsung nol.
     if (lastSent.current.linear !== 0 || lastSent.current.angular !== 0) decel.current = 0;
@@ -225,11 +242,10 @@ export default function RobotsPage() {
   }, [canMove, targetId]);
 
   useEffect(() => {
-    const KEYS = ['w', 's', 'a', 'd'];
-    const VECS: Record<string, Vec> = {
-      w: { linear: 1, angular: 0 }, s: { linear: -1, angular: 0 },
-      a: { linear: 0, angular: 1 }, d: { linear: 0, angular: -1 },
-    };
+    // QWE/ASD/ZC: serong = maju/mundur sambil belok (robot diferensial, tanpa geser samping).
+    // Mundur-kiri (Z) = angular negatif agar badan bergerak ke kiri-belakang (konvensi teleop_twist_keyboard).
+    const VECS = TELEOP_KEYS;
+    const KEYS = Object.keys(VECS);
     const typing = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       return !!el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
@@ -285,23 +301,27 @@ export default function RobotsPage() {
   const statusClass = (s: string) =>
     s === 'READY' || s === 'IDLE' || s === 'CHARGING'
       ? 'status-success'
-      : s === 'ERROR' || s === 'OFFLINE'
+      : s === 'ERROR' || s === 'OFFLINE' || s === 'BOOT_FAILED'
         ? 'status-danger'
         : 'status-warning';
 
   const avgBattery = roster.reduce((sum, r) => sum + Number(r.battery ?? 0), 0) / Math.max(roster.length, 1);
   const onlineCount = countOnlineRobots(connected, roster);
   const pos = target?.position && Number.isFinite(Number(target.position?.x)) ? target.position : null;
-  const flagGoal = flagRoom ? (flagBed ? `${flagRoom}:${flagBed}` : flagRoom) : (NAME_RE.test(flagName.trim()) ? flagName.trim() : '');
   const visibleLog = targetId ? log.filter((l) => l.robot === targetId) : log;
   const isOperator = user?.role?.toUpperCase() === 'OPERATOR';
 
   // Tombol hold: pointerdown mulai, lepas/batal/keluar area = stop (via removeVec).
+  const KEY_OF: Record<string, string> = {
+    forward: 'w', reverse: 's', left: 'a', right: 'd',
+    'forward-left': 'q', 'forward-right': 'e', 'reverse-left': 'z', 'reverse-right': 'c',
+  };
   const holdBtn = (id: string, Icon: React.ElementType, v: Vec) => (
     <button
       key={id}
       type="button"
-      className="btn-secondary inline-flex items-center gap-1 text-xs"
+      aria-pressed={pressed.includes(id) || pressed.includes(KEY_OF[id])}
+      className={`btn-secondary inline-flex items-center gap-1 text-xs ${pressed.includes(id) || pressed.includes(KEY_OF[id]) ? 'is-pressed' : ''}`}
       disabled={!canMove}
       style={{ touchAction: 'none' }}
       onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); addVec(id, v); }}
@@ -311,7 +331,7 @@ export default function RobotsPage() {
       onLostPointerCapture={() => removeVec(id)}
       aria-label={id}
     >
-      {React.createElement(Icon, { size: 14 })} {id}
+      {React.createElement(Icon, { size: 14 })} {KEY_OF[id]?.toUpperCase() ?? id}
     </button>
   );
 
@@ -346,6 +366,17 @@ export default function RobotsPage() {
           <span className="text-xs txt-sec">{targetId || t.none}</span>
         </div>
 
+        {target?.status === 'INITIALIZING' && (
+          <p role="status" className="rounded-xl bg-warning/10 text-warning p-3 text-xs">
+            Robot sedang persiapan (boot ROS + cek sensor){target.initSince ? ` · ${Math.max(0, Math.round((Date.now() - target.initSince) / 1000))} dtk` : ''}
+            {target.initMessage ? ` — ${target.initMessage}` : ''}. Tunggu status READY sebelum teleop/mapping.
+          </p>
+        )}
+        {target?.status === 'BOOT_FAILED' && (
+          <p role="alert" className="rounded-xl bg-error/10 text-error p-3 text-xs">
+            Robot gagal siap{target.initMessage ? `: ${target.initMessage}` : ''}. Periksa sensor/servis robot lalu nyalakan ulang.
+          </p>
+        )}
         <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
           <div className="bg-elevated rounded-xl p-3 border border-border-base">
             <dt className="txt-sec text-xs">{t.fleetAvgBattery}</dt>
@@ -370,7 +401,7 @@ export default function RobotsPage() {
             <dd className="font-mono text-xs txt-main mt-1">{target?.lastSeen ? new Date(target.lastSeen).toLocaleTimeString(locale) : '—'}</dd>
           </div>
           <div className="bg-elevated rounded-xl p-3 border border-border-base">
-            <dt className="txt-sec text-xs">Frame</dt>
+            <dt className="txt-sec text-xs">Frame terakhir</dt>
             <dd className="font-mono text-xs txt-main mt-1">{target?.lastCode || '—'}</dd>
           </div>
         </dl>
@@ -384,11 +415,15 @@ export default function RobotsPage() {
           {streamError && <p className="text-xs text-error">SSE: {streamError} — periksa Pengaturan Sistem.</p>}
           {actionError && <p className="text-xs text-error">{actionError}</p>}
           <div className="direction-pad">
-            {holdBtn('forward', ArrowUp, { linear: 1, angular: 0 })}
-            {holdBtn('left', ArrowLeft, { linear: 0, angular: 1 })}
-            {holdBtn('right', ArrowRight, { linear: 0, angular: -1 })}
-            {holdBtn('reverse', ArrowDown, { linear: -1, angular: 0 })}
+            {holdBtn('forward-left', ArrowUpLeft, TELEOP_KEYS.q)}
+            {holdBtn('forward', ArrowUp, TELEOP_KEYS.w)}
+            {holdBtn('forward-right', ArrowUpRight, TELEOP_KEYS.e)}
+            {holdBtn('left', ArrowLeft, TELEOP_KEYS.a)}
             <button type="button" aria-label="Stop" className="btn-secondary" disabled={!connected || !targetId} onClick={() => stopRef.current(true)}><Square size={24} fill="currentColor" />Stop</button>
+            {holdBtn('right', ArrowRight, TELEOP_KEYS.d)}
+            {holdBtn('reverse-left', ArrowDownLeft, TELEOP_KEYS.z)}
+            {holdBtn('reverse', ArrowDown, TELEOP_KEYS.s)}
+            {holdBtn('reverse-right', ArrowDownRight, TELEOP_KEYS.c)}
           </div>
           <div className="flex items-center gap-2 flex-wrap" role="group" aria-label="Kecepatan teleop">
             <span className="text-xs txt-sec">Kecepatan</span>
@@ -408,69 +443,10 @@ export default function RobotsPage() {
         </div>
 
 </div>
-        {/* Mapping manual (payload robot_api_node): START → teleop + FLAG per ruang/bed → STOP → SAVE (robot unggah ke backend) */}
-        <div className="robot-mapping border-t border-border-base pt-4 space-y-3">
-          <p className="text-xs font-semibold txt-main">{t.mapping} <span className="txt-sec font-normal">· mode: {target?.mode || '—'}</span></p>
-          <ol className="text-[11px] txt-sec list-decimal pl-4 space-y-0.5">
-            <li>Mulai mapping, lalu jalankan robot pelan dengan teleop.</li>
-            <li>Di setiap bed: pilih ruang/bed SIMRS → Tandai titik (robot simpan pose saat ini).</li>
-            <li>Hentikan mapping, isi nama peta, Simpan → robot mengunggah peta + titik ke server.</li>
-            <li>Buka Peta: tinjau waypoint, lalu &quot;Kirim ke robot&quot;.</li>
-          </ol>
-          <div className="flex items-center gap-2 flex-wrap">
-            <button type="button" className="btn-primary text-xs" disabled={!canMove || sending} onClick={() => postCommand('MAPPING_START', { status: true })}>{t.mapStart}</button>
-            <button type="button" className="btn-secondary text-xs" disabled={!canMove || sending} onClick={() => postCommand('MAPPING_STOP', { status: false })}>{t.mapStop}</button>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <select aria-label="Ruang SIMRS" className="input-field text-xs w-40" value={flagRoom} onChange={(e) => { setFlagRoom(e.target.value); setFlagBed(''); }}>
-              <option value="">— ruang (opsional)</option>
-              {rooms.map((r) => <option key={r.roomCode} value={r.roomCode}>{r.roomCode}{r.name ? ` · ${r.name}` : ''}</option>)}
-            </select>
-            <select aria-label="Bed SIMRS" className="input-field text-xs w-32" value={flagBed} disabled={!flagRoom} onChange={(e) => setFlagBed(e.target.value)}>
-              <option value="">— bed</option>
-              {(rooms.find((r) => r.roomCode === flagRoom)?.beds ?? []).filter((b) => b.id).map((b) => <option key={b.id} value={b.id}>{b.id}</option>)}
-            </select>
-            {!flagRoom && <input aria-label="Nama titik" placeholder="nama titik (mis. DOCK)" value={flagName} onChange={(e) => setFlagName(e.target.value)} className="input-field text-xs w-40" />}
-            <button
-              type="button"
-              className="btn-secondary text-xs"
-              disabled={!canMove || sending || !flagGoal}
-              onClick={() => postCommand('MAPPING_FLAG', { status: true, is_auto: false, goal_name: flagGoal })}
-            >
-              {t.mapFlag}{flagGoal ? `: ${flagGoal}` : ''}
-            </button>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <input aria-label="Nama peta" placeholder="nama peta (mis. lantai2_v1)" value={mapName} onChange={(e) => setMapName(e.target.value)} className="input-field text-xs w-48 font-mono" />
-            <button
-              type="button"
-              className="btn-secondary text-xs"
-              disabled={!canMove || sending || !NAME_RE.test(mapName.trim())}
-              onClick={() => postCommand('MAPPING_SAVE', { status: true, map_name: mapName.trim(), category: 'NEVO', category_type: 'ROOM' })}
-            >
-              {t.mapSave}
-            </button>
-            {mapName && !NAME_RE.test(mapName.trim()) && <span className="text-[11px] text-error">Hanya huruf, angka, _ . -</span>}
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <input
-              type="number"
-              aria-label={t.mapId}
-              value={mapId}
-              onChange={(e) => setMapId(e.target.value)}
-              placeholder={t.mapId}
-              className="input-field w-24 font-mono text-xs"
-            />
-            <button
-              type="button"
-              className="btn-secondary text-xs"
-              disabled={!canMove || sending || !/^\d+$/.test(mapId.trim())}
-              onClick={() => postCommand('MAP_SELECTED', { map_id: Number(mapId.trim()) })}
-            >
-              MAP_SELECTED
-            </button>
-            <span className="text-[11px] txt-sec">Manual; jalur normal lewat halaman Peta → Kirim ke robot.</span>
-          </div>
+        {/* Mapping manual bertahap (MappingPanel): Mulai → modal tunggu robot siap → tandai/simpan/hentikan. */}
+        <MappingPanel targetId={targetId} targetMode={target?.mode} targetStatus={target?.status} canMove={canMove} sending={sending}
+          send={(code, data) => postCommand(code, data)} frameBus={frameBus} />
+        <div className="space-y-3">
           <div>
             <p className="text-xs font-semibold txt-main mb-1">Balasan robot {targetId ? `(${targetId})` : ''}</p>
             <ul className="text-[11px] font-mono max-h-48 overflow-y-auto bg-elevated border border-border-base rounded-xl p-2 space-y-0.5" aria-live="polite">

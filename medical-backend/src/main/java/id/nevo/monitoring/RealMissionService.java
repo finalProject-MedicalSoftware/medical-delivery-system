@@ -1,5 +1,7 @@
 package id.nevo.monitoring;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,6 +22,7 @@ import java.util.concurrent.Executors;
  * status misi digerakkan oleh uplink robot yang diteruskan gateway ke /internal/robot-events:
  *   ACK OP ENQUEUED -> EXECUTING + SIMRS IN_TRANSIT
  *   GOAL_COMPLETE n -> misi ke-n SUCCEEDED + SIMRS ARRIVED_AT_ROOM (serah-terima tetap oleh manusia)
+ *                      + BRIEF ke tablet HMI (obat dari cache SIMRS + letak tray/kompartemen)
  * Pemetaan: GOAL_COMPLETE.sequence = manifest_sequence (robot menomori tray_tasks dari 1).
  */
 @Service
@@ -30,7 +33,24 @@ public class RealMissionService {
 
     /** Satu tujuan hasil validasi MissionPlanningService. */
     public record Stop(UUID waypointId, String roomCode, String bedId, String patientMrn, String requestCode,
-                       Integer compartmentNo, Instant placementUpdatedAt, String source) { }
+                       Integer compartmentNo, Instant placementUpdatedAt, String source, List<String> requestCodes) {
+        public Stop(UUID waypointId, String roomCode, String bedId, String patientMrn, String requestCode,
+                    Integer compartmentNo, Instant placementUpdatedAt, String source) {
+            this(waypointId, roomCode, bedId, patientMrn, requestCode, compartmentNo, placementUpdatedAt, source, List.of());
+        }
+
+        /** Semua request SIMRS di kompartemen ini (1 pasien = 1 kompartemen, boleh banyak obat). */
+        List<String> allRequestCodes() {
+            if (requestCodes != null && !requestCodes.isEmpty()) return requestCodes;
+            return requestCode == null ? List.of() : List.of(requestCode);
+        }
+    }
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** Tata letak fisik: tray 1 = atas; compartmentNo 0..(n-1) -> tray = no/per+1, kompartemen = no%per+1 (kiri ke kanan). */
+    @Value("${nevo.robot.compartments-per-tray:6}")
+    private int compartmentsPerTray = 6;
 
     private final JdbcTemplate db;
     private final InternalPublisher publisher;
@@ -88,6 +108,12 @@ public class RealMissionService {
             event(missionId, "SUBMITTED", "OPERATOR", "Manifest diserahkan ke backend oleh " + userName);
             db.update("UPDATE t_mission SET status='BACKEND_ACCEPTED', updated_at=now() WHERE id=?", missionId);
             event(missionId, "BACKEND_ACCEPTED", "BACKEND", "Manifest divalidasi; menunggu robot fisik " + robotId);
+            if (s.patientMrn() != null) {
+                for (String code : s.allRequestCodes()) {
+                    db.update("INSERT INTO t_mission_delivery_request(mission_id,request_code,patient_mrn) VALUES (?,?,?) ON CONFLICT DO NOTHING",
+                            missionId, code, s.patientMrn());
+                }
+            }
             if (s.compartmentNo() != null) {
                 db.update("INSERT INTO t_delivery_compartment(id, mission_id, compartment_no, patient_mrn, filled_at) VALUES (?, ?, ?, ?, now())",
                         UUID.randomUUID(), missionId, s.compartmentNo(), s.patientMrn());
@@ -193,6 +219,43 @@ public class RealMissionService {
         broadcast(m, "SUCCEEDED", "Robot berhasil tiba di lokasi tujuan");
         Integer compartment = m.get("compartment_no") instanceof Number n ? n.intValue() : null;
         postSimrs(id, (String) m.get("request_code"), "ARRIVED_AT_ROOM", "Robot " + robotId + " tiba di ruang " + m.get("room_code") + "; serah-terima oleh manusia.", compartment);
+        publishBrief(robotId, sequence, id, (String) m.get("request_code"), compartment);
+    }
+
+    /**
+     * BRIEF ke tablet HMI saat tiba: items[] + hmi.patient/scheduleUrl dari cache SIMRS untuk request misi ini,
+     * plus letak {tray, compartment}. Best effort: gagal/data kosong hanya dicatat, status misi tidak berubah.
+     * Tidak ada nama/MRN mentah (SIMRS sudah mengirim mrnHash + inisial).
+     */
+    void publishBrief(String robotId, int sequence, UUID missionId, String fallbackCode, Integer compartment) {
+        try {
+            List<String> codes = db.queryForList("SELECT request_code FROM t_mission_delivery_request WHERE mission_id=? ORDER BY request_code",
+                    String.class, missionId);
+            if (codes.isEmpty() && fallbackCode != null) codes = List.of(fallbackCode);
+            List<Object> items = new ArrayList<>();
+            JsonNode hmi = null;
+            for (String code : codes) {
+                for (String raw : db.queryForList("SELECT payload::text FROM t_simrs_active_delivery_cache WHERE request_code=?", String.class, code)) {
+                    JsonNode p = JSON.readTree(raw);
+                    p.path("items").forEach(i -> items.add(JSON.convertValue(i, Map.class)));
+                    if (hmi == null && p.path("hmi").isObject()) hmi = p.path("hmi");
+                }
+            }
+            if (items.isEmpty()) { log.warn("BRIEF seq={} robot={} dilewati: obat tidak ada di cache SIMRS", sequence, robotId); return; }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("robot_id", robotId);
+            data.put("sequence", sequence);
+            data.put("items", items);
+            if (hmi != null && hmi.path("patient").isObject()) data.put("patient", JSON.convertValue(hmi.path("patient"), Map.class));
+            if (hmi != null && hmi.path("scheduleUrl").isTextual()) data.put("scheduleUrl", hmi.path("scheduleUrl").asText());
+            if (compartment != null && compartment >= 0 && compartmentsPerTray > 0) {
+                data.put("placement", Map.of("tray", compartment / compartmentsPerTray + 1, "compartment", compartment % compartmentsPerTray + 1));
+            }
+            publisher.publishHmiBrief(data);
+            log.info("BRIEF seq={} robot={} dikirim ({} obat, kompartemen {})", sequence, robotId, items.size(), compartment);
+        } catch (Exception e) {
+            log.warn("BRIEF seq={} robot={} gagal: {}", sequence, robotId, e.getClass().getSimpleName());
+        }
     }
 
     /** Hasil pengambilan di tujuan: collected=false (timeout, obat masih di kompartemen) -> SIMRS NOT_COLLECTED. */

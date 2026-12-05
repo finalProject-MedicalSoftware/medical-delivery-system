@@ -14,6 +14,13 @@ type Patient = {
 };
 type Delivery = { requestCode: string; status: string; verificationStatus?: string; prescriptionItemId?: string; medicineName?: string };
 type Waypoint = { id: string; name: string; room_code: string | null; bed_id: string | null; enabled: boolean };
+/** compartmentNo 0..11 -> "Tray 1 (atas) · Komp. 3"; tray 1 = atas, kompartemen kiri ke kanan, 6 per tray. */
+const PER_TRAY = 6;
+function compartmentLabel(n: number): string {
+  const tray = Math.floor(n / PER_TRAY) + 1;
+  return `Tray ${tray} (${tray === 1 ? 'atas' : 'bawah'}) · Komp. ${(n % PER_TRAY) + 1}`;
+}
+
 type ChosenPatient = Patient & { waypointId: string; waypointName: string; compartmentNo: number; requestCodes: string[];
   approvedItems: { requestCode: string; medicineName: string }[] };
 type Step = 1 | 2 | 3;
@@ -295,7 +302,7 @@ function MissionContent() {
               onChange={(event) => changeTray(item.mrn, Number(event.target.value))}>
               {Array.from({ length: capacity }, (_, number) => <option key={number} value={number}
                 disabled={chosen.some((other) => other.mrn !== item.mrn && other.compartmentNo === number)}>
-                Kompartemen {number + 1}</option>)}
+                {compartmentLabel(number)}</option>)}
             </select>
           </label>
           <button type="button" className="inline-flex items-center gap-1 p-2 text-sm text-error" onClick={() => {

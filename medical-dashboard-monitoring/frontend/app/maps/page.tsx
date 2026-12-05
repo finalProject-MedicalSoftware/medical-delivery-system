@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import RobotMapDeploy from './RobotMapDeploy';
+import { confirmDialog } from '../components/Feedback';
 import MapViewer, { MapMetadata, WaypointItem } from './MapViewer';
 import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
@@ -205,7 +206,7 @@ export default function MapsPage() {
       notify('error', t.operatorOnly);
       return;
     }
-    if (!window.confirm(`${t.activateConfirm}\n\n${t.activateNote}`)) {
+    if (!(await confirmDialog({ title: t.activateConfirm, message: t.activateNote, confirmText: 'Aktifkan' }))) {
       return;
     }
 
@@ -296,7 +297,7 @@ export default function MapsPage() {
 
   // Delete Waypoint
   const handleDeleteWaypoint = async (wpId: string, name: string) => {
-    if (!window.confirm(t.waypointDeleteConfirm.replace('{name}', name))) return;
+    if (!(await confirmDialog({ title: t.waypointDeleteConfirm.replace('{name}', name), danger: true, confirmText: 'Hapus' }))) return;
     try {
       await request(`maps/${selectedMapId}/waypoints/${wpId}`, { method: 'DELETE' });
       notify('success', t.waypointDeleted.replace('{name}', name));

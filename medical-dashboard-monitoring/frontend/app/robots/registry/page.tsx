@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { PageHeading, RobotArtwork, EmptyState } from '../../components/NevoUI';
 import { useApp } from '../../components/AppShell';
 import { useLanguage } from '../../components/LanguageProvider';
+import { confirmDialog } from '../../components/Feedback';
 import { Bot, RefreshCw, AlertOctagon } from 'lucide-react';
 
 type Row = {
@@ -55,9 +56,9 @@ export default function RobotRegistryPage() {
     finally { setSaving(false); }
   };
   const act = async (row: Row, kind: 'disable' | 'archive') => {
-    if (!window.confirm(kind === 'disable'
-      ? 'Nonaktifkan robot? Ini tidak menghentikan robot fisik.'
-      : 'Arsipkan robot? Histori misi dan command tetap disimpan.')) return;
+    if (!(await confirmDialog(kind === 'disable'
+      ? { title: 'Nonaktifkan robot?', message: 'Ini tidak menghentikan robot fisik.', danger: true, confirmText: 'Nonaktifkan' }
+      : { title: 'Arsipkan robot?', message: 'Histori misi dan command tetap disimpan.', confirmText: 'Arsipkan' }))) return;
     setSaving(true); setError(null);
     try {
       await request(`robots/${encodeURIComponent(row.robotId)}/${kind}`, { method: 'POST' });

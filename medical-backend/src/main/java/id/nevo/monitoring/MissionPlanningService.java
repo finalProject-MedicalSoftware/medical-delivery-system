@@ -60,7 +60,7 @@ public class MissionPlanningService {
         UUID manifestId = UUID.randomUUID();
         List<RealMissionService.Stop> stops = new ArrayList<>();
         for (PreparedItem p : prepared) stops.add(new RealMissionService.Stop(p.waypointId(), p.roomCode(), p.bedId(),
-                p.patientMrn(), p.requestCode(), p.compartmentNo(), p.placementUpdatedAt(), p.source()));
+                p.patientMrn(), p.requestCode(), p.compartmentNo(), p.placementUpdatedAt(), p.source(), p.requestCodes()));
         return real.dispatchManifest(request.robotId(), stops, userName, manifestId);
     }
 

@@ -63,6 +63,11 @@ public class InternalPublisher {
         send(type, data, "", "");
     }
 
+    /** BRIEF untuk tablet HMI (gateway meneruskan hanya ke tablet hasil pairing). Best effort, tanpa requestCode/wardCode. */
+    public void publishHmiBrief(Map<String, Object> data) {
+        send("HMI_BRIEF", data, "", "");
+    }
+
     /** Real robot commands need the gateway response before the API can return 202. */
     public void publishCommandChecked(Object data) {
         if (!isConfigured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Gateway belum dikonfigurasi");

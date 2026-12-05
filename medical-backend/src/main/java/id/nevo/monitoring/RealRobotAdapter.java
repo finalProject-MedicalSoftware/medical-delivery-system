@@ -44,6 +44,10 @@ public class RealRobotAdapter implements RobotAdapter {
     private final String gatewayUrl;
     private final String secret;
 
+    /** 2 tray x 6 kompartemen; dipakai halaman Misi untuk pilihan kompartemen (sama dengan RealMissionService). */
+    @Value("${nevo.robot.compartment-count:12}")
+    private int compartmentCount = 12;
+
     public RealRobotAdapter(JdbcTemplate db,
                             InternalPublisher publisher,
                             @Value("${nevo.gateway.url:}") String gatewayUrl,
@@ -68,9 +72,16 @@ public class RealRobotAdapter implements RobotAdapter {
             String connection = connected == null ? "UNKNOWN" :
                     connected.contains(rid) ? "ONLINE" : "OFFLINE";
             m.put("connectionStatus", connection);
-            m.put("status", "ONLINE".equals(connection) ? "UNKNOWN" : connection);
+            // IDLE/BUSY = sesi gateway + misi backend, BUKAN bukti kesiapan fisik (robot tetap diawasi orang).
+            // Dispatch tetap dijaga RealMissionService.requireDispatchable (VERIFIED + tidak ada misi aktif).
+            Object active = "ONLINE".equals(connection) ? db.queryForList(
+                    "SELECT id FROM t_mission WHERE robot_id=? AND status IN ('BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED','EXECUTING') ORDER BY created_at DESC LIMIT 1",
+                    Object.class, rid).stream().findFirst().orElse(null) : null;
+            m.put("status", "ONLINE".equals(connection) ? (active == null ? "IDLE" : "BUSY") : connection);
+            m.put("statusSource", "GATEWAY_SESSION");
             m.put("registrationStatus", registration);
-            m.put("activeMissionId", null);
+            m.put("activeMissionId", active == null ? null : active.toString());
+            m.put("compartmentCount", compartmentCount);
             m.put("simulated", false);
             out.add(m);
         }

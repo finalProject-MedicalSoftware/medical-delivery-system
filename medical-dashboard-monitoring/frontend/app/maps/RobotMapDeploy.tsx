@@ -9,6 +9,7 @@
 import { useEffect, useState } from 'react';
 import { Send } from 'lucide-react';
 import { csrfHeaders } from '../lib/csrf';
+import { confirmDialog, toast } from '../components/Feedback';
 
 type Props = { mapId: string; defaultRobotId: string; enabled: boolean; onRobotActive: () => Promise<void> };
 
@@ -63,7 +64,7 @@ export default function RobotMapDeploy({ mapId, defaultRobotId, enabled, onRobot
   }, []);
 
   const deploy = async () => {
-    if (!robotId || !window.confirm(`Kirim peta ini ke ${robotId}? Robot akan me-restart navigasi dengan peta ini (pastikan robot diam), lalu peta ditandai aktif di web.`)) return;
+    if (!robotId || !(await confirmDialog({ title: `Kirim peta ke ${robotId}?`, message: 'Robot akan me-restart navigasi dengan peta ini (pastikan robot diam), lalu peta ditandai aktif di web.', confirmText: 'Kirim peta' }))) return;
     setBusy(true);
     setFailed(false);
     let pending: { cancel: () => void } | null = null;
@@ -82,10 +83,12 @@ export default function RobotMapDeploy({ mapId, defaultRobotId, enabled, onRobot
       setStep('Robot berhasil memuat peta. Menandai aktif di web…');
       await onRobotActive();
       setStep(`Selesai: peta #${sent.robotMapId} aktif di ${robotId}. Cek posisi robot di peta sebelum misi.`);
+      toast(`Peta #${sent.robotMapId} aktif di ${robotId}`, 'success');
     } catch (e: any) {
       pending?.cancel();
       setFailed(true);
       setStep(`Gagal: ${e?.message || e}`);
+      toast(`Kirim peta gagal: ${e?.message || e}`, 'error');
     } finally {
       setBusy(false);
     }

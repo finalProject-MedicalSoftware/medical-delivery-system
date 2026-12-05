@@ -1,257 +1,218 @@
-# Medical Delivery System
+<div align="center">
 
-Prototipe pengantaran obat dari farmasi ke bangsal dengan bantuan robot, memakai **data sintetis**.
-Bukan sistem klinis dan bukan robot fisik: label `[MOCK]`/`SIMULATED` ditulis oleh kode.
+<img src="medical-dashboard-monitoring/frontend/public/images/nevo/nevo-fullbody.webp" alt="Robot NEVO" height="340" />
 
-Rantai datanya:
+# NEVO — Robot Pengantar Obat Rumah Sakit
 
-```
-SIMRS Dummy ──(outbox + relay webhook)──> medical-backend ──(POST /internal/publish)──> medical-ws ──(WS/SSE)──> dashboard
-      ▲                                        │
-      └──────────(POST status robot via x-monitoring-token)──────────┘
-```
+**Dari resep di farmasi sampai obat diterima pasien di ruang rawat.**
+Web monitoring & kendali, gateway robot, integrasi SIMRS, dan wajah robot (HMI) dalam satu repo.
 
-Kebenaran kontrak ada di `docs/api-contracts/` (bukan di README ini, bukan di dokumen historis).
+`Spring Boot` · `Next.js` · `Node.js WebSocket` · `PostgreSQL` · `Redpanda/Kafka` · `ROS 2 (robot)`
+
+</div>
+
+> **Prototipe tugas akhir dengan data sintetis.** Bukan sistem klinis produksi. Status simulasi selalu
+> ditandai (`[MOCK]`/`SIMULATED`), dan keberhasilan kirim perintah ≠ bukti robot fisik bergerak aman.
+
+---
+
+## Galeri
+
+| Wajah robot (HMI tablet) | Edukasi aturan pakai | Serah-terima obat (animasi 3D) |
+|---|---|---|
+| <img src="docs/assets/readme/hmi-face.jpg" alt="Wajah robot di tablet HMI" /> | <img src="docs/assets/readme/hmi-card.jpg" alt="Kartu aturan pakai: 2 kapsul dengan air" /> | <img src="docs/assets/readme/hmi-scene.jpg" alt="Animasi pasien mengambil obat dari tray robot" /> |
+
+| Web monitoring & kendali NEVO | SIMRS Dummy (farmasi) |
+|---|---|
+| <img src="docs/assets/readme/dash-login.jpg" alt="Halaman masuk dashboard NEVO" /> | <img src="docs/assets/readme/simrs.jpg" alt="Halaman masuk SIMRS Dummy" /> |
+
+---
+
+## Cara kerja dalam 6 langkah
+
+1. **Resep** — dokter menulis resep di SIMRS, apoteker memverifikasi dan menyiapkan obat.
+2. **Misi** — Farmasi memilih kartu pasien di web NEVO; sistem menyusun manifest (1 pasien = 1 kompartemen tray).
+3. **Kirim** — misi dikirim sekarang atau terjadwal; backend meneruskan ke robot lewat gateway.
+4. **Berjalan** — robot bernavigasi ke bed; posisi, baterai, dan status tampil langsung di web.
+5. **Tiba** — tablet di robot menyapa pasien, menjelaskan aturan pakai dengan animasi, bisa video call.
+6. **Serah-terima** — pasien mengambil obat sendiri; status `COLLECTED` / `NOT_COLLECTED` kembali ke SIMRS.
+
+Alur data: `SIMRS Dummy → (outbox + webhook) → medical-backend → (bridge HTTP / Kafka) → medical-ws → robot, tablet HMI, web (SSE)`.
 
 ## Isi repo
 
-| Folder | Isi | Repo git |
+| Folder | Peran | Teknologi |
 |---|---|---|
-| `simrs-dummy/medical-simrs-web` | SIMRS dummy (Next.js + Prisma). Punya outbox+relay webhook; **tidak** menyentuh Kafka | sendiri |
-| `medical-backend/` | Spring Boot: REST, SimulatedRobotService, polling SIMRS, bridge publish | sendiri |
-| `medical-ws/` | Gateway WebSocket: bridge HTTP + (opsional) Kafka → WS | sendiri |
-| `medical-dashboard-monitoring/frontend` | Web monitoring (Next.js + BFF/SSE) | rekan |
-| `medical-hmi/` | HMI robot (belum dimulai) | — |
-| `docs/` | Kontrak, status, checklist uji | — |
+| [`medical-backend/`](medical-backend) | REST API, misi & manifest, sesi/role, integrasi SIMRS, adapter robot `sim`/`real` | Spring Boot 3, Java 21, PostgreSQL, Flyway |
+| [`medical-ws/`](medical-ws) | Gateway WebSocket robot ↔ web ↔ tablet: pairing tablet, teleop, mapping, E-stop | Node.js, `ws`, KafkaJS (opsional) |
+| [`medical-dashboard-monitoring/frontend/`](medical-dashboard-monitoring/frontend) | Web monitoring & kendali + BFF/SSE | Next.js (App Router), TypeScript |
+| [`simrs-dummy/`](simrs-dummy) | SIMRS tiruan: pasien, bed, resep, gelang QR + **Docker Compose seluruh stack** | Next.js, Prisma |
+| `medical-hmi/` | Wajah robot di tablet (repo terpisah: `finalProject-MedicalSoftware/medical-hmi`) | React, Vite, Three.js |
+| [`docs/`](docs) | Kontrak API (`docs/api-contracts/`), analisis, panduan | Markdown |
 
-## Prasyarat
+Peran pengguna: **OPERATOR** (monitoring, teleop, peta, registri robot) dan **FARMASI** (buat/kirim/batal misi).
+Keduanya bisa membuka Pengaturan.
 
-- Node.js **20+** (SIMRS, dashboard, medical-ws)
-- JDK **21** + Maven (backend), atau cukup Docker
-- Docker Desktop (PostgreSQL; opsional untuk semua service)
-- PostgreSQL **17**; tiap service punya database sendiri
+---
 
-## Peta port (default lokal)
+## Tutorial
 
-| Service | Port host | Env pengatur |
-|---|---|---|
-| SIMRS web | `3000` | `SIMRS_WEB_PORT` |
-| PostgreSQL SIMRS | `5433` | tetap |
-| PostgreSQL medical | `5434` | tetap |
-| medical-backend | **`8082`** → kontainer `8080` | `MEDICAL_BACKEND_PORT`, `SERVER_PORT` |
-| medical-ws | **`8083`** → kontainer `8081` | `MEDICAL_WS_PORT`, `WS_PORT` |
-| Redpanda (Kafka) | `9093` | tetap |
-| Dashboard (dev) | `3100` (`next dev -p 3100`) | — |
+### 1. Siapkan alat
 
-`8082`/`8083` dipakai di host supaya tidak bentrok dengan layanan lain di `8080`/`8081`.
+- Docker Desktop (cara termudah), **atau** Node.js 20+, JDK 21 + Maven, PostgreSQL 17
+- Git, dan ±8 GB RAM bebas bila semua service jalan bersamaan
 
-## Jalankan dengan Docker Compose (cara tercepat)
+### 2. Ambil kode
+
+```bash
+git clone git@github.com:finalProject-MedicalSoftware/medical-delivery-system.git
+cd medical-delivery-system
+# HMI tablet ada di repo sendiri (opsional):
+git clone git@github.com:finalProject-MedicalSoftware/medical-hmi.git
+```
+
+### 3. Isi rahasia lokal
 
 ```bash
 cd simrs-dummy
-cp .env.example .env          # isi password & secret unik, jangan commit
-docker compose up -d --build                          # hanya 2 PostgreSQL
-docker compose --profile apps up -d --build           # + SIMRS web & backend
-docker compose --profile apps --profile ws up -d --build  # + Redpanda & medical-ws
+cp .env.example .env
+```
+
+Isi password database, `INTERNAL_PUBLISH_SECRET`, `WS_AUTH_TOKEN`, `QR_SIGNING_SECRET`, dan token SIMRS dengan
+string acak unik. File `.env` **tidak pernah di-commit**. Nilai yang harus sama antar-service sudah dirangkai
+oleh compose dari satu file ini.
+
+### 4. Nyalakan semua service
+
+```bash
+docker compose --profile apps --profile ws up -d --build
 docker compose ps
 ```
 
-Setelah itu: migrasi/seed SIMRS sekali jalan, lalu buka `http://localhost:3000`.
+| Profil | Yang menyala |
+|---|---|
+| *(tanpa profil)* | 2 PostgreSQL saja |
+| `apps` | + SIMRS web, relay webhook, backend, dashboard |
+| `ws` | + Redpanda (Kafka) dan gateway `medical-ws` |
+
+Isi data contoh SIMRS (sekali saja):
 
 ```bash
 docker compose exec simrs-web npx prisma migrate deploy
 docker compose exec simrs-web npx prisma db seed
 ```
 
-Relay outbox SIMRS berjalan sebagai service `simrs-relay` di profil `apps`.
+### 5. Buka aplikasinya
 
-## Jalankan manual (tanpa Docker untuk app-nya)
+| Aplikasi | Alamat | Akun demo (lokal saja) |
+|---|---|---|
+| Web NEVO | http://localhost:3100 | `operator` / `operator-local-change-me`, `farmasi` / `farmasi-local-change-me` |
+| SIMRS Dummy | http://localhost:3000 | lihat panel "Akun demo" di halaman masuk |
+| Backend (health) | http://localhost:8082/actuator/health | — |
+| Gateway (health) | http://localhost:8083/healthz | — |
 
-### 1. SIMRS Dummy (:3000)
+Ganti semua password demo sebelum dipakai di luar komputer lokal.
 
-```bash
-cd simrs-dummy/medical-simrs-web
-cp .env.example .env      # DATABASE_URL → localhost:5433, NEXTAUTH_*, QR_BASE_URL
-npm install
-npx prisma migrate deploy && npx prisma db seed
-npm run dev               # atau: npm run build && npm start
-```
+### 6. Coba pengantaran pertama (tanpa robot)
 
-Relay webhook (terminal terpisah, wajib untuk mengirim event ke backend):
+1. Masuk SIMRS → buat/verifikasi resep untuk pasien rawat inap contoh.
+2. Masuk web NEVO sebagai **farmasi** → **Misi** → pilih kartu pasien → tinjau manifest → **Kirim Misi Sekarang**.
+3. Dengan `ROBOT_MODE=sim`, backend memakai robot simulasi: pantau status di **Dashboard** dan **Misi**.
 
-```bash
-npm run relay
-```
-
-### 2. medical-backend (:8080, dipublikasikan :8082)
+### 7. Robot tiruan + tablet HMI (uji integrasi tanpa robot fisik)
 
 ```bash
-cd medical-backend
-cp .env.example .env      # lihat tabel env di bawah
-mvn spring-boot:run       # atau: mvn -DskipTests package && java -jar target/monitoring-0.1.0.jar
+# terminal 1 — robot tiruan yang meniru frame robot asli (boot, teleop, mapping, baterai)
+cd medical-ws && BOOT_MS=5000 SWAP_MS=8000 npm run fake-robot
+
+# terminal 2 — wajah robot di browser/tablet
+cd medical-hmi && npm install && npm run dev
 ```
 
-Flyway membuat skema + akun demo `admin` / `admin-local-change-me` (ganti sebelum dipakai di luar lokal).
+**Pasangkan tablet:** web NEVO → **Pengaturan → Sistem → Pasangkan tablet HMI** → buat kode 6 digit (berlaku
+24 jam, sekali pakai) → di tablet: Mode Perawat → Pengaturan → Koneksi → Pasangkan. Token perangkat berlaku
+sampai dicabut. Kode hilang bila gateway restart, buat ulang setelah rebuild.
 
-### 3. medical-ws (:8081, dipublikasikan :8083)
+### 8. Kendalikan robot dari web (OPERATOR)
 
-```bash
-cd medical-ws
-cp .env.example .env
-npm install && npm run check && npm start
-```
+Buka **Robot**:
 
-### 4. Dashboard monitoring (:3100 dev)
-
-```bash
-cd medical-dashboard-monitoring/frontend
-npm install
-# .env.local — lihat tabel env di bawah
-npm run dev -- -p 3100    # atau: npm run build && npm start
-```
-
-Login dashboard memakai akun backend (ADMIN untuk mengaktifkan relay).
-
-## Env per service
-
-### SIMRS Dummy — `simrs-dummy/medical-simrs-web/.env`
-
-| Variabel | Isi |
+| Fitur | Cara |
 |---|---|
-| `DATABASE_URL` | `postgresql://simrs_app:<pass>@localhost:5433/simrs_dummy?schema=public` |
-| `NEXTAUTH_URL`, `QR_BASE_URL` | Origin SIMRS apa adanya (mis. `http://localhost:3000`). `QR_BASE_URL` dipakai isi QR gelang |
-| `NEXTAUTH_SECRET`, `AUTH_SECRET` | string acak; `AUTH_SECRET` juga fallback kunci HMAC QR |
-| `QR_SIGNING_SECRET`, `QR_TOKEN_TTL_SECONDS` | opsional; kunci HMAC token QR + masa berlaku |
-| `MONITORING_TOKEN` | token bersama untuk konsumen mesin (`x-monitoring-token`) |
-| `MONITORING_CALLBACK_URL` | `http://localhost:8082` — tujuan relay webhook |
-| `MONITORING_CALLBACK_TOKEN` | harus **sama** dengan `SIMRS_WEBHOOK_TOKEN` backend |
-| `COOKIE_SECURE` | `true` hanya bila diakses via HTTPS |
+| Teleop | tahan tombol di layar atau keyboard **Q W E / A D / Z S C** (W/S maju-mundur, A/D putar, Q/E/Z/C serong); lepas = berhenti |
+| Kecepatan | Pelan 50% / Normal 100% dari batas gateway `TELEOP_MAX_LINEAR` / `TELEOP_MAX_ANGULAR` |
+| Mapping | **Mulai mapping** → tunggu robot siap → jalankan robot → **Tandai titik bed** → **Simpan peta** → **Hentikan** |
+| Henti darurat | tombol **STOP** merah di header (tablet ikut menampilkan layar henti) → **Reset E-stop** di halaman Robot |
 
-### medical-backend — `medical-backend/.env`
+Tablet menampilkan wajah "memetakan" dengan radar dan kartu bendera setiap titik ditandai, sehingga integrasi
+web → gateway → robot → tablet bisa dicek sekilas.
 
-| Variabel | Isi |
-|---|---|
-| `SERVER_PORT` | `8080` (di dalam kontainer); host dipetakan `MEDICAL_BACKEND_PORT` |
-| `DATABASE_URL` / `DATABASE_USER` / `DATABASE_PASSWORD` | JDBC ke PostgreSQL medical (`localhost:5434/nevo` bila Docker) |
-| `SIMRS_ENABLED` | `true` untuk mengaktifkan polling SIMRS |
-| `SIMRS_BASE_URL` | `http://localhost:3000` (nanti: `https://simrs.cdprojectdiagonal.web.id/`) |
-| `SIMRS_MONITORING_TOKEN` | = `MONITORING_TOKEN` SIMRS |
-| `SIMRS_WEBHOOK_TOKEN` | = `MONITORING_CALLBACK_TOKEN` SIMRS |
-| `SIMRS_WRITE_ENABLED` | `true` hanya bila backend boleh POST status ke SIMRS |
-| `INTERNAL_PUBLISH_URL` | `http://localhost:8083/internal/publish` |
-| `INTERNAL_PUBLISH_SECRET` | **wajib sama** dengan `INTERNAL_PUBLISH_SECRET` di `medical-ws` |
-| `ROBOT_MODE` | `sim` (default; `SimulatedRobotService`) atau `real` (aktif `RealRobotAdapter` — downlink ke robot fisik via gateway) |
-| `GATEWAY_URL` | URL gateway `medical-ws`, mis. `http://localhost:8083` — dipakai `RealRobotAdapter` untuk downlink + `GET /internal/robots` (`x-internal-secret` = `INTERNAL_PUBLISH_SECRET`); kosong = `RealRobotAdapter` 503 |
-| `NEVO_WS_ALLOWED_ORIGINS` | origin dashboard yang boleh memanggil WS backend |
+### 9. Menuju robot fisik
 
-### medical-ws — `medical-ws/.env`
+Sebelum robot asli tersambung:
 
-| Variabel | Isi |
-|---|---|
-| `WS_PORT` / `WS_PATH` | `8081` / `/ws/v1/deliveries` |
-| `WS_AUTH_TOKEN` | Bearer klien mesin. **Kosong = semua koneksi ditolak (`4401`)** |
-| `INTERNAL_PUBLISH_SECRET` | **Kosong = `/internal/publish` menolak semua request (`401`)** |
-| `KAFKA_ENABLED` | `false` = hanya bridge HTTP (cukup untuk demo) |
-| `KAFKA_BROKERS`, `TOPIC_EVENTS`, `TOPIC_DLQ` | diisi saat Kafka dinyalakan (`KAFKA_ENABLED=true`) |
+1. Deploy backend + gateway ke server yang terjangkau robot (VPS + `wss://`/TLS, atau Tailscale/LAN).
+2. Backend: `ROBOT_MODE=real`, `GATEWAY_URL` → gateway. Gateway: batas teleop pelan dulu
+   (mis. `TELEOP_MAX_LINEAR=0.15`, `TELEOP_MAX_ANGULAR=0.5`).
+3. Di robot: arahkan alamat server robot ke `ws(s)://<server>/ws/v1/deliveries`, set `robot_id`/`ui_id`,
+   dan alamat unggah peta ke backend.
+4. Uji gerak pertama dengan roda terangkat dan orang siap di tombol stop fisik.
 
-### Dashboard — `medical-dashboard-monitoring/frontend/.env.local`
+Kontrak frame robot: [`docs/api-contracts/robot-ws-tifa.md`](docs/api-contracts/robot-ws-tifa.md) ·
+tablet: [`docs/api-contracts/hmi.md`](docs/api-contracts/hmi.md).
 
-| Variabel | Isi |
-|---|---|
-| `BACKEND_URL` | REST backend, mis. `http://127.0.0.1:8082`. Dipakai BFF `/api/proxy/[...path]` dan `/api/ws/session` |
-| `WS_BACKEND_URL` | `ws://127.0.0.1:8083/ws/v1/deliveries` — satu-satunya jalur data event yang nyata |
-| `WS_AUTH_TOKEN` | sekadar perlu kecocokan dengan gateway; hanya dibaca server (BFF) |
-| `NEXT_PUBLIC_WS_RELAY_URL` | default `/api/ws/stream`; hanya diubah bila relay dipindah |
+---
 
-`NEXT_PUBLIC_*` di-inline saat **build**: mengubahnya berarti rebuild, bukan sekadar restart.
-Semua nilai di atas juga bisa **dioverride runtime** dari halaman `/settings` (disimpan
-server-side di BFF `data/settings.json`) — env hanya jadi default awal. Detail:
-`docs/web-monitoring/FEATURE_MAP_4B.md` §4.
+## Referensi
 
-## Halaman Settings dashboard (koneksi runtime)
+### Peta port (host)
 
-Di `/settings` (login ADMIN) ada: **Backend URL**, **WebSocket URL**, token gateway (Bearer),
-dan centang relay.
+| Service | Port | Env |
+|---|---|---|
+| SIMRS web | `3000` | `SIMRS_WEB_PORT` |
+| Web NEVO (dashboard) | `3100` | `DASHBOARD_PORT` |
+| medical-backend | `8082` → kontainer `8080` | `MEDICAL_BACKEND_PORT` |
+| medical-ws | `8083` → kontainer `8081` | `MEDICAL_WS_PORT` |
+| PostgreSQL SIMRS / medical | `5433` / `5434` | — |
+| Redpanda (Kafka, dari host) | `9093` | — |
 
-- Save = `POST /api/ws/session` `setConnection` → nilai disimpan server-side di BFF
-  (`data/settings.json`), **bukan localStorage**; BFF melepas koneksi WS lama dan reconnect
-  dengan endpoint/token baru tanpa rebuild. Relay hidup kembali jika toggle aktif.
-- Token WS disimpan hanya di server BFF; browser hanya melihat 4 karakter pertama (aturan 7).
-- **Test Connection** hanya validasi sintaks URL — konektivitas nyata terlihat dari status
-  relay/aliran event setelah Save.
-- Env tetap jadi nilai default awal; kalau runtime override pernah disimpan, override itu
-  yang dipakai sampai diubah dari `/settings` lagi.
+### Env penting
 
-## Cek cepat setelah semua hidup
+| Service | Variabel | Keterangan |
+|---|---|---|
+| backend | `ROBOT_MODE` | `sim` (robot simulasi) atau `real` (robot fisik via gateway) |
+| backend | `GATEWAY_URL`, `INTERNAL_PUBLISH_URL`, `INTERNAL_PUBLISH_SECRET` | jalur backend → gateway; secret **sama** dengan gateway |
+| backend | `SIMRS_BASE_URL`, `SIMRS_MONITORING_TOKEN`, `SIMRS_WEBHOOK_TOKEN` | integrasi SIMRS |
+| gateway | `WS_AUTH_TOKEN` | kosong = semua koneksi ditolak (`4401`) |
+| gateway | `KAFKA_ENABLED`, `KAFKA_BROKERS` | `false` = cukup bridge HTTP |
+| gateway | `PAIRING_TTL_SEC` | masa berlaku kode pairing tablet (bawaan 86400 = 24 jam) |
+| gateway | `TELEOP_MAX_LINEAR`, `TELEOP_MAX_ANGULAR` | batas kecepatan teleop |
+| dashboard | `BACKEND_URL`, `WS_BACKEND_URL`, `WS_AUTH_TOKEN` | dibaca server BFF; bisa dioverride dari Pengaturan → Sistem |
+| SIMRS | `QR_SIGNING_SECRET`, `MONITORING_CALLBACK_URL`, `MONITORING_CALLBACK_TOKEN` | token QR gelang & relay webhook |
+
+`NEXT_PUBLIC_*` ditanam saat build: mengubahnya berarti rebuild, bukan sekadar restart.
+
+### Jalankan manual (tanpa Docker untuk aplikasi)
 
 ```bash
-curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8082/actuator/health   # 200
-curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/                  # 200
-curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8083/healthz           # 200
+cd simrs-dummy && docker compose up -d                       # hanya database
+cd simrs-dummy/medical-simrs-web && npm install && npm run dev   # :3000, plus `npm run relay` di terminal lain
+cd medical-backend && mvn spring-boot:run                    # :8080
+cd medical-ws && npm install && npm start                    # :8081
+cd medical-dashboard-monitoring/frontend && npm install && npm run dev -- -p 3100
 ```
 
-Lalu buka dashboard, login ADMIN, ON-kan relay di `/settings`, ajukan pengantaran di SIMRS, ikuti status
-sampai `ARRIVED_AT_ROOM`, dan tutup lewat scan QR `/scan/{mrn}`.
+### Masalah umum
 
-## Uji robot fisik (downlink, ROBOT_MODE=real)
+| Gejala | Periksa |
+|---|---|
+| Web tidak menerima event | `WS_AUTH_TOKEN` dashboard = gateway; relay aktif di Pengaturan → Sistem |
+| Teleop diblokir | robot harus tersambung & terautentikasi; login sebagai OPERATOR |
+| Tablet tidak tersambung | kode pairing kedaluwarsa/gateway restart → buat kode baru |
+| Backend `401` ke gateway | `INTERNAL_PUBLISH_SECRET` berbeda antara backend dan gateway |
 
-Prasyarat satu rahasia: `INTERNAL_PUBLISH_SECRET` dan `WS_AUTH_TOKEN` sama di gateway,
-backend, dan publisher (sumber tunggal: `simrs-dummy/.env` untuk compose). Kontrak:
-`docs/api-contracts/robot-ws-tifa.md` (frame SI/ACK/downlink/result).
+### Dokumen
 
-1. **Env** — backend: `ROBOT_MODE=real`, `GATEWAY_URL=http://localhost:8083` (kontainer:
-   `http://medical-ws:8081`), `INTERNAL_PUBLISH_SECRET` ↔ gateway. Dashboard: relay ON via
-   `/settings`. Mulai semua (compose + `npm run dev` medical-ws + backend + dashboard).
-2. **Cek mode** — `GET /robots` backend: `simulated:true` di mode `sim`; setelah robot
-   tersambung di mode `real`, robot yang tersambung muncul `simulated:false`, status
-   `IDLE` bila handshaken (mati/putus → `OFFLINE`, fail-closed).
-3. **Hubungkan robot** — WS `ws://host:8083/ws/v1/deliveries` + `Authorization: Bearer
-   $WS_AUTH_TOKEN` (token salah → close 4401). Kirim frame SI:
-   `{"code":"SI","data":{"type":"ROBOT","robot_id":"nevo-01"}}` → balasan `ACK_SOFT`
-   (dup → 4002, invalid → 4003). Ulang cepat tanpa robot nyata: `WS_PORT=8099 node
-   scripts/tifa-selfcheck.js` di `medical-ws/`.
-4. **Perintah downlink** — dashboard `/robots`, pilih robot, kirim dari tombol (Set speed
-   `0..2`, Teleop linear −1..1 / angular −2..2) atau **WASD** (W/S maju/mundur, A/D putar;
-   lepas tombol = perintah berhenti {0,0}). Backend memvalidasi parameter — yang invalid
-   ditolak di backend dan **tidak pernah sampai robot**; robot menerima frame
-   `ROBOT_COMMAND` `{commandId, robotId, command, issuedBy, params}`.
-5. **Hasil** — robot membalas `ROBOT_COMMAND_RESULT {result:"OK"/"REJECTED", reason}` →
-   muncul di dashboard (telemetri/event). Catatan terbuka: hasil juga ke Kafka
-   `simrs.robot.events.v1`, tetapi backend belum mengonsuminya, jadi kolom
-   `t_robot_command.result` masih null (tercatat di kontrak §6).
-6. **Edge** — command saat robot tidak tersambung: backend meneruskan, gateway menjawab
-   sendiri `REJECTED/UNKNOWN_ROBOT` (perintah tidak boleh antre). Cancel/tombol lain
-   berlaku sama seperti mode sim; `t_robot_command` terisi dedupe `commandId`.
-
-## Go-live yang direncanakan
-
-SIMRS akan dipublikasikan di `https://simrs.cdprojectdiagonal.web.id/`. Saat itu terjadi, ganti
-`SIMRS_BASE_URL`, `MONITORING_CALLBACK_URL`, `NEXTAUTH_URL`, dan `QR_BASE_URL` ke domain tersebut
-(plus `COOKIE_SECURE=true`). Dashboard dan gateway tidak perlu domain baru; cukup env backend/BFF.
-
-Jika gateway `medical-ws` di-deploy di server yang sama, amankan WS lewat proxy HTTPS:
-`wss://simrs.cdprojectdiagonal.web.id/ws/v1/deliveries` → proxy pass ke kontainer `WS_PORT`
-(cookie/secret tetap dari env, tidak ada token di URL — aturan 5). BFF dashboard memakai
-`WS_BACKEND_URL` dengan `wss://` bila lewat TLS, atau `ws://host:8083` bila jaringan internal.
-
-### Checklist konek manual dashboard ↔ SIMRS go-live
-
-Halaman `/settings` dashboard kini aktif (koneksi runtime server-side — lihat seksi
-`/settings` di atas). Yang benar-benar dipakai koneksi oleh server BFF:
-
-1. Di **mesin yang menjalankan dashboard**, isi env BFF: `BACKEND_URL` (REST SIMRS/backend),
-   `WS_BACKEND_URL` (`wss://.../ws/v1/deliveries`), `WS_AUTH_TOKEN` (gateway; tidak boleh kosong).
-2. Jika ada `NEXT_PUBLIC_*` yang berubah, **rebuild** dashboard (di-inline saat build, bukan restart).
-3. Gateway server: `WS_AUTH_TOKEN` + `INTERNAL_PUBLISH_SECRET` harus sama nilainya dengan
-   yang dipakai publisher (satu sumber: `simrs-dummy/.env` untuk compose).
-4. Verifikasi: `/api/v1/monitoring/active-deliveries` dari backend, lalu buka `/robots`
-   dan pastikan event live masuk (cek `docs/testing-postman-simrs-web-monitoring.md` G4).
-
-## Dokumen acuan
-
-- `docs/README.md` — indeks docs + status kebenaran tiap dokumen
-- `docs/api-contracts/` — kontrak REST, WS, event, HMI, bridge internal
-- `docs/web-monitoring/FEATURE_MAP_4B.md` — handoff redesain dashboard (peta fitur `sstifa/`)
-- `docs/testing-postman-simrs-web-monitoring.md` — checklist E2E + koleksi Postman + bukti live G1–G4
-- `docs/integration-roadmap-two-weeks.md` — rencana Hari 1–10 (relatif)
-- `docs/findings-analisis-tifa.md`, `docs/mapping-and-goals/` — analisis historis, **bukan** sumber kebenaran
+- [`docs/README.md`](docs/README.md) — indeks dokumen dan status kebenarannya
+- [`docs/api-contracts/`](docs/api-contracts) — kontrak REST, WebSocket, event, HMI (sumber kebenaran)
+- [`AGENTS.md`](AGENTS.md) — aturan kerja, keselamatan robot, dan batas klinis

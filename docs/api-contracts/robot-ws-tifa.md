@@ -85,11 +85,14 @@ Error (socket tetap terbuka kecuali dinyatakan lain):
   (`INTERNAL_PUBLISH_SECRET`, dipakai BFF dashboard). Body `{ "ui_id": "TFUI5" }`.
   Respons: `{ "ui_id", "code", "expires_at" }`.
 - `code` berisi 6 digit acak (crypto) dan hanya berlaku sekali.
-  Berlaku selama `PAIRING_TTL_SEC` (bawaan 600 detik), lalu gugur.
+  Berlaku selama `PAIRING_TTL_SEC` (bawaan 86400 detik = 24 jam), lalu gugur; admin membuat kode baru (dashboard: Pengaturan → Perangkat HMI).
   Kode juga gugur setelah 5 kali percobaan salah.
   Satu `ui_id` hanya punya satu kode aktif; membuat kode baru membatalkan kode lama.
 - Kode hanya disimpan di memori gateway (hilang saat restart gateway) dan
   tidak pernah ditulis ke log.
+- `GET /internal/pairing` (header `x-internal-secret`) → `{ "devices": [...], "codes": [{ "ui_id", "code", "expires_at", "attempts_left" }] }`.
+  `codes` = kode yang masih berlaku, agar dashboard (OPERATOR) bisa menampilkannya lagi setelah halaman dimuat ulang.
+  Tambahan 2026-12-04, kompatibel mundur (field baru).
 - Kode juga bisa dipakai sebagai QR untuk dipindai tablet. Isi QR:
   `{"ws":"<url>","ui_id":"TFUI5","code":"123456"}`.
 
@@ -167,6 +170,16 @@ Kode uplink umum (non-eksklusif; kode tak dikenal tetap dialirkan):
 `EMERGENCY_STOP` (26/11, disetujui: robot berhenti darurat. HMI wajib menghentikan
 presentasi dan menampilkan layar henti; data mengikuti kiriman robot,
 minimal `robot_id`).
+
+**Status boot (`nevo_diagnostic_node` → `/nevo/ws_out`, didokumentasikan 4/12/2026):**
+`INIT {status:"INITIALIZING", init_message}` saat boot, setelah grace period, dan berkala
+selama cek topik; `INIT {status:"READY"}` bila semua topik sehat; `ERROR
+{error_code:"SYSTEM_BOOT_FAIL"}` bila melewati batas waktu. `READY {mode, ready:true}` dari
+`robot_api_node` dikirim tiap 5 dtk (maks 18x) sejak konek **walau diagnostic belum lolos**,
+jadi dashboard memprioritaskan `INIT`: status `INITIALIZING` (dengan pesan + lama) →
+`READY_UNVERIFIED`, atau `BOOT_FAILED`. Robot yang terlewat INIT/READY tetapi masih mengirim
+telemetri tampil `CONNECTED`. `robot_id` diagnostic di-hardcode di launch robot, tetapi
+gateway menimpanya dengan identitas sesi.
 
 Frame tanpa SI dulu → `ERROR/NO_SESSION` (socket tetap terbuka).
 
@@ -254,7 +267,12 @@ Payload mengikuti `robot_api_node` (`handleMapping*`, `uploadMapToServer`,
 | `MAP_DATA` | `map_id:int, format:"zip", encoding:"base64", payload` | `RECEIVED`; galat `MAP_FORMAT_ERROR`/`MAP_DATA_ERROR` |
 | `MAP_SELECTED` | `map_id:int` | `PENDING_MAP_DATA` \| `LOADING` → `SUCCESS`; galat `MAP_FILE_MISSING`/`MAP_LOAD_FAILED`/`MAP_ERROR` |
 
-Konvensi `goal_name` dari web: `RUANG:BED` atau `RUANG` (kode SIMRS),
+**Urutan wajib:** `MAPPING_SAVE` selagi masih mode MAPPING, tunggu `ACK SAVED`, baru
+`MAPPING_STOP`. Di robot `MAPPING_STOP` menjalankan `nevo_restart.sh nav` (SLAM mati);
+save setelah stop gagal (`save_map` tidak tersedia) dan hasil mapping hilang. Web
+meminta konfirmasi bila Hentikan ditekan sebelum ada `SAVED`.
+
+Konvensi `goal_name` dari web: `RUANG:NOMOR_BED` (mis. `R-MAWAR-201:A`) atau `RUANG` (kode SIMRS),
 selain itu nama bebas `[A-Za-z0-9_.-]{1,60}`. `map_name` `[A-Za-z0-9_.-]{1,60}`
 (backend menerima ≤ 100).
 
@@ -274,8 +292,9 @@ multipart, format sama dengan yang robot kirim ke server TIFA
   Disimpan sebagai peta ROS **tidak aktif**, `summary.source="ROBOT_UPLOAD"`,
   `reviewStatus="PENDING_REVIEW"`, `homeBase` dari tujuan `is_home=1`.
 - Tiap flag di dalam batas peta → `m_waypoint` (`created_by=ROBOT_UPLOAD`);
-  label `RUANG[:BED]` yang ada di direktori SIMRS aktif dan belum dipakai
-  langsung dikaitkan `room_code`/`bed_id`, selain itu tanpa ruang/bed.
+  label `RUANG[:BED]` (BED = id atau nomor bed SIMRS, disimpan sebagai id) yang
+  ada di direktori SIMRS aktif dan belum dipakai langsung dikaitkan
+  `room_code`/`bed_id`, selain itu tanpa ruang/bed.
 - Balasan 201: `{id, robotMapId, waypoints, linkedToSimrs, skippedOutOfBounds, reviewStatus}`.
 
 **Nomor peta robot** — migrasi `V21`: `m_mapping_import.robot_map_id`
@@ -333,3 +352,9 @@ Telemetri dari robot simulasi/ stand-in tetap mengikuti AGENTS.md aturan 1:
 label `[MOCK]`/`SIMULATED` diproduksi sumber data (backend/robot sim),
 bukan ditulis manual di gateway. Gateway tidak memodifikasi isi `data`
 selain field enrichment di §4.
+
+
+### Tambahan 2026-12-04: label titik pada ACK MAPPING_FLAG
+Robot membalas `ACK {command_id:"MAPPING_FLAG", status:"FLAGGED"}` tanpa nama titik. Gateway mengingat `goal_name`
+dari downlink `MAPPING_FLAG` terakhir per robot lalu menambahkannya ke ACK berikutnya sebagai `data.goal_name`
+(hanya bila robot tidak mengirimnya sendiri). Field tambahan, kompatibel mundur. Koordinat tetap dari frame `POSITION`.

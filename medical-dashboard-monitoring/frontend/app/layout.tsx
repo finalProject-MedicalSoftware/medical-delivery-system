@@ -1,6 +1,7 @@
 import './globals.css';
 import AppShell from './components/AppShell';
 import PwaStatus from './components/PwaStatus';
+import FeedbackHost from './components/Feedback';
 import { LanguageProvider } from './components/LanguageProvider';
 
 export const metadata = {
@@ -19,6 +20,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <AppShell>{children}</AppShell>
         </LanguageProvider>
         <PwaStatus />
+        <FeedbackHost />
         {process.env.NODE_ENV === 'production' && (
           <script dangerouslySetInnerHTML={{ __html: `if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('/sw.js', { scope: '/' }); }); }` }} />
         )}
