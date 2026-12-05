@@ -129,6 +129,9 @@ cd medical-ws && BOOT_MS=5000 SWAP_MS=8000 npm run fake-robot
 cd medical-hmi && npm install && npm run dev
 ```
 
+Panduan lengkap (isi `.env`, daftarkan robot `TFRB5`, variabel, masalah umum):
+[docs/untuk-rekan/MENJALANKAN-FAKE-ROBOT.md](docs/untuk-rekan/MENJALANKAN-FAKE-ROBOT.md).
+
 **Pasangkan tablet:** web NEVO → **Pengaturan → Sistem → Pasangkan tablet HMI** → buat kode 6 digit (berlaku
 24 jam, sekali pakai) → di tablet: Mode Perawat → Pengaturan → Koneksi → Pasangkan. Token perangkat berlaku
 sampai dicabut. Kode hilang bila gateway restart, buat ulang setelah rebuild.
@@ -144,7 +147,7 @@ Buka **Robot**:
 | Mapping | **Mulai mapping** → tunggu robot siap → jalankan robot → **Tandai titik bed** → **Simpan peta** → **Hentikan** |
 | Henti darurat | tombol **STOP** merah di header (tablet ikut menampilkan layar henti) → **Reset E-stop** di halaman Robot |
 
-Tablet menampilkan wajah "memetakan" dengan radar dan kartu bendera setiap titik ditandai, sehingga integrasi
+Tablet menampilkan layar "memetakan ruangan" dan kartu titik setiap kali titik ditandai, sehingga integrasi
 web → gateway → robot → tablet bisa dicek sekilas.
 
 ### 9. Menuju robot fisik

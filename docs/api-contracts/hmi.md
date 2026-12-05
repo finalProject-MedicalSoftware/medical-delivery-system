@@ -442,3 +442,20 @@ Gateway menyiarkan `EMERGENCY_STOP {robot_id, reason, source:"GATEWAY", from_ui}
 Tablet keluar dari layar henti darurat HANYA pada `ESTOP_RESET`, `ACK ESTOP_RESET RESET`, atau "Selesai" perawat (READY berkala robot tiap 5 dtk tidak lagi mengakhirinya), langsung ke IDLE
 (atau MAPPING bila sesi mapping aktif) — tanpa INIT, karena robot tidak me-restart stack saat E-stop/reset (dibaca statis dari robot_api_node:
 tanpa handler EMERGENCY_STOP/ESTOP_RESET; INTERRUPT hanya membatalkan goal Nav2).
+
+### Tambahan 2026-12-06: panggilan SUARA perawat (mengganti video call dokter)
+Keputusan dosen pembimbing: panggilan tablet adalah **suara saja**, dengan **perawat** di web monitoring, dua arah. Pasien tidak menyentuh tablet.
+
+Sinyal tetap lewat gateway (frame `CALL_*` yang sama, media WebRTC peer-to-peer):
+
+| Frame | Arah | Isi yang dibutuhkan tablet |
+|---|---|---|
+| `CALL_REQUEST` | web → tablet | `{call_id, from: {role: "NURSE", name: "<nama perawat>"}}`; tanpa `role` dianggap perawat |
+| `CALL_ACCEPT` | web → tablet (bila tablet yang memanggil, hanya uji) | `{call_id, by: {role: "NURSE", name}}` — nama yang mengangkat |
+| `CALL_SIGNAL` | dua arah | `{call_id, kind: "offer"\|"answer"\|"ice", payload}`; SDP **audio saja** (web jangan menambah track video) |
+| `CALL_END` | web → tablet | `{call_id, reason}` — perawat mengakhiri dari web |
+| `CALL_STATE` | tablet → robot | `{in_call}` (menunda putar badan selama panggilan, tidak berubah) |
+
+Perilaku tablet: selalu mengangkat otomatis (setelan "jawab otomatis" diabaikan), tidak ada tombol untuk pasien,
+mikrofon hanya menyala selama panggilan dengan peredam gema, tanpa rekaman. Layar: wajah robot penuh, mulut bergerak
+saat suara perawat terdengar (deteksi level suara, bukan pengenalan ucapan), papan nama perawat + durasi, meter mikrofon.
