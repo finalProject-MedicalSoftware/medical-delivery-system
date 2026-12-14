@@ -41,7 +41,7 @@ export default function SimrsPage() {
   const { request, user } = useApp();
   const { language } = useLanguage();
   const id = language === 'id';
-  const canManage = ['OPERATOR', 'FARMASI'].includes(user?.role?.toUpperCase() || '');
+  const canManage = ['OPERATOR', 'PERAWAT'].includes(user?.role?.toUpperCase() || '');
   const [status, setStatus] = useState<SimrsStatus | null>(null);
   const [baseUrl, setBaseUrl] = useState('');
   const [savedUrl, setSavedUrl] = useState('');

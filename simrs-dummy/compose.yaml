@@ -81,6 +81,10 @@ services:
       INTERNAL_PUBLISH_URL: http://medical-ws:8081/internal/publish
       INTERNAL_PUBLISH_SECRET: ${INTERNAL_PUBLISH_SECRET:-}
       GATEWAY_URL: http://medical-ws:8081
+      NEVO_HMI_INTEGRATION_ENABLED: ${NEVO_HMI_INTEGRATION_ENABLED:-false}
+      NEVO_VOICE_ENABLED: ${NEVO_VOICE_ENABLED:-false}
+      NEVO_VOICE_SYNTHETIC_ENABLED: ${NEVO_VOICE_SYNTHETIC_ENABLED:-false}
+      NEVO_FORWARD_HEADERS_STRATEGY: ${NEVO_FORWARD_HEADERS_STRATEGY:-none}
       # sim = robot simulasi bawaan; real = robot fisik lewat gateway (butuh ROBOT_MODE=real di simrs-dummy/.env)
       ROBOT_MODE: ${ROBOT_MODE:-sim}
       NEVO_HOME_BASE: ${NEVO_HOME_BASE:-}

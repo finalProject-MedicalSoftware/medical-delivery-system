@@ -53,7 +53,8 @@ public class SecurityConfiguration {
                         .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
                         .ignoringRequestMatchers("/webhooks/simrs/**", "/actuator/health", "/internal/robot-events",
-                                "/internal/robot-command-events", "/api/v1/hmi/device/**", "/api/v1/robot-maps/upload"))
+                                "/internal/robot-command-events", "/api/v1/hmi/device/**",
+                                "/api/v1/voice/device/**", "/api/v1/robot-maps/upload"))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/error").permitAll()
                         .requestMatchers(HttpMethod.GET, "/internal/robots/*/eligibility").permitAll()
@@ -65,14 +66,18 @@ public class SecurityConfiguration {
                         // Device routes are registered only when the feature is enabled. Each
                         // clinical method performs signed-session authentication itself.
                         .requestMatchers("/api/v1/hmi/device/**").permitAll()
+                        // Every device voice request is HTTPS + signed by HmiIntegrationService.
+                        .requestMatchers("/api/v1/voice/device/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/voice/logs").hasAnyRole("OPERATOR", "PERAWAT")
+                        .requestMatchers("/api/v1/voice/web/**").hasRole("PERAWAT")
                         // Robot belum punya identitas perangkat; endpoint mati kecuali ROBOT_MAP_UPLOAD_ENABLED, token diperiksa di controller.
                         .requestMatchers(HttpMethod.POST, "/api/v1/robot-maps/upload").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/maps/*/robot-package").hasRole("OPERATOR")
-                        .requestMatchers("/api/v1/users", "/api/v1/users/**", "/api/v1/activity-log").hasAnyRole("OPERATOR", "FARMASI")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/missions", "/api/v1/missions/manifest", "/api/v1/missions/*/cancel", "/api/v1/missions/schedules").hasRole("FARMASI")
-                        .requestMatchers(HttpMethod.PUT, "/api/v1/missions/schedules/*").hasRole("FARMASI")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/missions/schedules/*/cancel").hasRole("FARMASI")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/simrs/admin/mission/reassign", "/api/v1/simrs/admin/mission/reassign-batch").hasRole("FARMASI")
+                        .requestMatchers("/api/v1/users", "/api/v1/users/**", "/api/v1/activity-log").hasAnyRole("OPERATOR", "PERAWAT")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/missions", "/api/v1/missions/manifest", "/api/v1/missions/*/cancel", "/api/v1/missions/schedules").hasRole("PERAWAT")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/missions/schedules/*").hasRole("PERAWAT")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/missions/schedules/*/cancel").hasRole("PERAWAT")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/simrs/admin/mission/reassign", "/api/v1/simrs/admin/mission/reassign-batch").hasRole("PERAWAT")
                         // Clinical status is written by the simulator outbox, never by a browser user.
                         .requestMatchers(HttpMethod.POST, "/api/v1/integrations/simrs/delivery-status").denyAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/robots/*/commands").hasRole("OPERATOR")
@@ -84,7 +89,7 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.PUT, "/api/v1/maps/*/waypoints/*").hasRole("OPERATOR")
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/maps/*/waypoints/*/toggle").hasRole("OPERATOR")
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/maps/*/waypoints/*").hasRole("OPERATOR")
-                        .requestMatchers("/api/v1/**").hasAnyRole("OPERATOR", "FARMASI")
+                        .requestMatchers("/api/v1/**").hasAnyRole("OPERATOR", "PERAWAT")
                         .requestMatchers("/ws/**").authenticated()
                         .anyRequest().denyAll())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))

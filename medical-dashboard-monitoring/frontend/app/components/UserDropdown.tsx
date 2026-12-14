@@ -7,7 +7,7 @@ import { useLanguage } from './LanguageProvider';
 
 interface UserDropdownProps {
   username: string;
-  /** Role dari backend; role aplikasi aktif adalah FARMASI atau OPERATOR. */
+  /** Role dari backend; role aplikasi aktif adalah PERAWAT atau OPERATOR. */
   role: string;
   onLogoutClick: () => void;
 }
@@ -23,7 +23,7 @@ export default function UserDropdown({ username, role, onLogoutClick }: UserDrop
   const { dict } = useLanguage();
 
   const getRoleLabel = () => {
-    if (role.toUpperCase() === 'FARMASI') return dict.header.role_farmasi;
+    if (role.toUpperCase() === 'PERAWAT') return dict.header.role_perawat;
     if (role.toUpperCase() === 'OPERATOR') return dict.header.role_operator;
     return 'Role belum dikenali';
   };

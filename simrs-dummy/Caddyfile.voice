@@ -1,0 +1,10 @@
+https://{$NEVO_VOICE_HOST:localhost}:3443 {
+    tls internal
+    @signedHmi path /api/v1/voice/device/* /api/v1/hmi/device/*
+    handle @signedHmi {
+        reverse_proxy medical-backend:8080
+    }
+    handle {
+        reverse_proxy dashboard:3000
+    }
+}

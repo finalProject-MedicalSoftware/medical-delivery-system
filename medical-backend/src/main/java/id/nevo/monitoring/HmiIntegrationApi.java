@@ -21,17 +21,20 @@ import java.util.UUID;
 @ConditionalOnProperty(prefix = "nevo.hmi", name = "integration-enabled", havingValue = "true")
 public class HmiIntegrationApi {
     private final HmiIntegrationService hmi;
+    private final SimulatorVoiceIdentityService simulatorIdentity;
     private final ReauthenticationService reauth;
     private final AccessAuditService audit;
     private final ObjectMapper json;
     private final int pickupTimeoutSeconds;
     private final boolean clinicalEnabled;
 
-    public HmiIntegrationApi(HmiIntegrationService hmi, ReauthenticationService reauth,
+    public HmiIntegrationApi(HmiIntegrationService hmi, SimulatorVoiceIdentityService simulatorIdentity,
+                             ReauthenticationService reauth,
                              AccessAuditService audit, ObjectMapper json,
                              @Value("${nevo.hmi.pickup-timeout-seconds:15}") int pickupTimeoutSeconds,
                              @Value("${nevo.hmi.clinical-enabled:false}") boolean clinicalEnabled) {
         this.hmi = hmi;
+        this.simulatorIdentity = simulatorIdentity;
         this.reauth = reauth;
         this.audit = audit;
         this.json = json;
@@ -55,7 +58,45 @@ public class HmiIntegrationApi {
         tls(request);
         reauth.consume(request, actor, "HMI_PAIR");
         Map<String, Object> result = hmi.register(body.get("robotId"), body.get("publicKey"));
-        audit.record(actor.getName(), "HMI_REGISTER", "HMI", String.valueOf(result.get("deviceId")), "PENDING");
+        audit.record(actor.getName(), "HMI_REGISTER", "HMI", String.valueOf(result.get("deviceId")), "ACCEPTED");
+        return result;
+    }
+
+    @PostMapping("/admin/simulator-voice-attestations")
+    @Transactional
+    public Map<String, Object> attestSimulator(@RequestBody Map<String, String> body,
+                                                HttpServletRequest request, Authentication actor) {
+        tls(request);
+        if (body == null || !body.keySet().equals(Set.of("robotId")))
+            throw HmiIntegrationService.reject(HttpStatus.BAD_REQUEST, "Field attestation tidak valid");
+        reauth.consume(request, actor, "HMI_PAIR");
+        Map<String, Object> result = simulatorIdentity.issue(body.get("robotId"), actor.getName());
+        audit.record(actor.getName(), "SIMULATOR_VOICE_ATTEST", "SIMULATOR",
+                String.valueOf(result.get("attestationId")), "ACCEPTED");
+        return result;
+    }
+
+    @PostMapping("/admin/simulator-voice-attestations/{id}/revoke")
+    @Transactional
+    public Map<String, Object> revokeSimulator(@PathVariable UUID id, HttpServletRequest request, Authentication actor) {
+        tls(request);
+        reauth.consume(request, actor, "HMI_PAIR");
+        simulatorIdentity.revoke(id, actor.getName());
+        audit.record(actor.getName(), "SIMULATOR_VOICE_REVOKE", "SIMULATOR", id.toString(), "ACCEPTED");
+        return Map.of("attestationId", id, "status", "REVOKED");
+    }
+
+    @PostMapping("/admin/simulator-voice-devices")
+    @Transactional
+    public Map<String, Object> registerSimulatorVoiceDevice(@RequestBody Map<String, String> body,
+                                                              HttpServletRequest request, Authentication actor) {
+        tls(request);
+        if (body == null || !body.keySet().equals(Set.of("robotId", "publicKey")))
+            throw HmiIntegrationService.reject(HttpStatus.BAD_REQUEST, "Field perangkat tidak valid");
+        reauth.consume(request, actor, "HMI_PAIR");
+        Map<String, Object> result = hmi.registerSimulatorVoice(body.get("robotId"), body.get("publicKey"));
+        audit.record(actor.getName(), "HMI_SIMULATOR_VOICE_REGISTER", "HMI",
+                String.valueOf(result.get("deviceId")), "ACCEPTED");
         return result;
     }
 
@@ -65,7 +106,7 @@ public class HmiIntegrationApi {
         tls(request);
         reauth.consume(request, actor, "HMI_PAIR");
         hmi.approve(deviceId, actor.getName());
-        audit.record(actor.getName(), "HMI_APPROVE", "HMI", deviceId.toString(), "ACTIVE");
+        audit.record(actor.getName(), "HMI_APPROVE", "HMI", deviceId.toString(), "ACCEPTED");
         return Map.of("deviceId", deviceId, "status", "ACTIVE");
     }
 
@@ -75,7 +116,7 @@ public class HmiIntegrationApi {
         tls(request);
         reauth.consume(request, actor, "HMI_PAIR");
         hmi.revoke(deviceId);
-        audit.record(actor.getName(), "HMI_REVOKE", "HMI", deviceId.toString(), "REVOKED");
+        audit.record(actor.getName(), "HMI_REVOKE", "HMI", deviceId.toString(), "ACCEPTED");
         return Map.of("deviceId", deviceId, "status", "REVOKED");
     }
 

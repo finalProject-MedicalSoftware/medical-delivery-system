@@ -66,6 +66,10 @@ reference-app/
 /implementasi/
 /PROMPT/
 /prompt/
+/IMP-VC_FINALIZATION_MASTER_PROMPT.md
+/IMP-VC_FINAL_MASTER_PROMPT.md
+/IMP-VC_RUNTIME_VERIFICATION_MASTER_PROMPT.md
+/IMP-VC_SIMULATOR_IDENTITY_AND_SYNTHETIC_E2E_MASTER_PROMPT.md
 
 # Local references and reverse-engineering material
 /ref/

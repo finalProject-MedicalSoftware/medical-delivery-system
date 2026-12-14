@@ -130,7 +130,7 @@ export const useApp = () => useContext(AppContext);
 
 /* ------------------------------------------------------------ Sidebar */
 
-const ROLE_ALL = ['FARMASI', 'OPERATOR'];
+const ROLE_ALL = ['PERAWAT', 'OPERATOR'];
 type Role = (typeof ROLE_ALL)[number];
 
 interface NavItem {
@@ -143,7 +143,7 @@ interface NavItem {
 const NAV_SECTIONS: { sectionKey: 'sectionOps' | 'sectionSystem'; items: NavItem[] }[] = [
   { sectionKey: 'sectionOps', items: [
     { href: '/dashboard', labelKey: 'dashboard', icon: LayoutDashboard, roles: ROLE_ALL },
-    { href: '/missions', labelKey: 'missions', icon: ClipboardList, roles: ['FARMASI'] },
+    { href: '/missions', labelKey: 'missions', icon: ClipboardList, roles: ['PERAWAT'] },
     { href: '/monitoring', labelKey: 'monitoring', icon: Radio, roles: ROLE_ALL },
     { href: '/robots', labelKey: 'robots', icon: Bot, roles: ['OPERATOR'] },
     { href: '/maps', labelKey: 'maps', icon: MapIcon, roles: ['OPERATOR'] },
@@ -157,7 +157,7 @@ const NAV_SECTIONS: { sectionKey: 'sectionOps' | 'sectionSystem'; items: NavItem
 function routeAllowed(path: string, role: Role): boolean {
   if (!ROLE_ALL.includes(role)) return false;
   if (path === '/settings/hmi' || path.startsWith('/settings/hmi/')) return role === 'OPERATOR';
-  if (path === '/missions') return role === 'FARMASI';
+  if (path === '/missions') return role === 'PERAWAT';
   if (path === '/robots' || path.startsWith('/robots/') || path === '/maps' ||
       path.startsWith('/maps/') || path === '/tracking') return role === 'OPERATOR';
   return true;

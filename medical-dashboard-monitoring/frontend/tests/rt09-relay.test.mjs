@@ -24,6 +24,12 @@ test('relay clears stale roster on close/error and requires a fresh SI ACK', () 
   }
 
   const source = readFileSync(new URL('../app/lib/ws-relay.ts', import.meta.url), 'utf8');
+  const rosterSource = readFileSync(new URL('../app/lib/robot-roster.ts', import.meta.url), 'utf8');
+  const rosterModule = { exports: {} };
+  const rosterCompiled = ts.transpileModule(rosterSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  vm.runInNewContext(`(function(module, exports) { ${rosterCompiled}\n})`)(rosterModule, rosterModule.exports);
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText;
@@ -34,6 +40,7 @@ test('relay clears stale roster on close/error and requires a fresh SI ACK', () 
     if (name === 'ws') return FakeWebSocket;
     if (name === './ws-config.server') return { wsBackendUrl: () => 'ws://unused.invalid', wsAuthToken: () => 'test-only' };
     if (name === './ws-session') return { getSession: () => session };
+    if (name === './robot-roster') return rosterModule.exports;
     throw new Error(`Unexpected module: ${name}`);
   };
   const evaluate = vm.runInNewContext(`(function(require, module, exports, Buffer, setTimeout, clearTimeout, globalThis, console, process, Date) { ${compiled}\n})`);

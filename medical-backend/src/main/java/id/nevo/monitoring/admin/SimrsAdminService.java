@@ -122,7 +122,7 @@ public class SimrsAdminService {
                 newRobotId, missionId);
         if (changed != 1) throw new IllegalStateException("Status misi berubah sebelum reassign");
         String agentName = safeAgent(operator);
-        db.update("INSERT INTO h_mission_event(mission_id,status,source,message) VALUES (?, 'QUEUED', 'FARMASI', ?)",
+        db.update("INSERT INTO h_mission_event(mission_id,status,source,message) VALUES (?, 'QUEUED', 'PERAWAT', ?)",
                 missionId, "Reassign " + oldRobotId + " ke " + newRobotId + " oleh " + agentName);
         db.update("INSERT INTO h_access_audit(actor,action,target_type,target_id,outcome) " +
                 "VALUES (?,'MISSION_REASSIGN','MISSION',?,'ACCEPTED')", agentName, missionId.toString());

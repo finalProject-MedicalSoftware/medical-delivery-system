@@ -1,6 +1,6 @@
 /**
  * Pairing tablet HMI lewat BFF (kontrak docs/api-contracts/robot-ws-tifa.md §3a). Khusus OPERATOR
- * (registrasi perangkat robot = peran OPERATOR, AGENTS.md §8; ADMIN lama tetap diterima).
+ * (registrasi perangkat robot = peran OPERATOR).
  *   GET    /api/ws/pairing            → daftar tablet terpasang + kode aktif (berlaku 24 jam)
  *   POST   /api/ws/pairing {ui_id}    → kode 6 digit (berlaku PAIRING_TTL_SEC di gateway, bawaan 24 jam)
  *   DELETE /api/ws/pairing?ui_id=...  → cabut tablet
@@ -13,14 +13,14 @@ import { validBffMutation } from '../../../lib/bff-csrf';
 type Profile = { username: string; role: string };
 const UI_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
-async function admin(req: NextRequest): Promise<Profile | null> {
+async function operatorProfile(req: NextRequest): Promise<Profile | null> {
   const cookie = req.headers.get('cookie');
   if (!cookie) return null;
   try {
     const r = await fetch(`${simrsUrl()}/api/v1/auth/me`, { headers: { cookie }, cache: 'no-store' });
     if (!r.ok) return null;
     const p = await r.json() as Profile;
-    return ['OPERATOR', 'ADMIN'].includes(p.role?.toUpperCase() ?? '') ? p : null;
+    return p.role?.toUpperCase() === 'OPERATOR' ? p : null;
   } catch { return null; }
 }
 
@@ -51,12 +51,12 @@ const forbidden = () => NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 
 const csrfInvalid = () => NextResponse.json({ error: 'CSRF_ORIGIN_INVALID' }, { status: 403 });
 
 export async function GET(req: NextRequest) {
-  if (!await admin(req)) return forbidden();
+  if (!await operatorProfile(req)) return forbidden();
   return gateway('GET', '/internal/pairing');
 }
 
 export async function POST(req: NextRequest) {
-  if (!await admin(req)) return forbidden();
+  if (!await operatorProfile(req)) return forbidden();
   if (!validBffMutation(req)) return csrfInvalid();
   const body = await req.json().catch(() => ({}));
   const uiId = typeof body?.ui_id === 'string' ? body.ui_id.trim() : '';
@@ -65,7 +65,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  if (!await admin(req)) return forbidden();
+  if (!await operatorProfile(req)) return forbidden();
   if (!validBffMutation(req)) return csrfInvalid();
   const uiId = req.nextUrl.searchParams.get('ui_id') ?? '';
   if (!UI_ID_RE.test(uiId)) return NextResponse.json({ error: 'INVALID_UI_ID' }, { status: 400 });

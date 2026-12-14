@@ -9,7 +9,7 @@ export default function SettingsPage() {
   const { user } = useApp();
   const { dict, language } = useLanguage();
   const id = language === 'id';
-  const canManage = ['OPERATOR', 'FARMASI'].includes(user?.role?.toUpperCase() || '');
+  const canManage = ['OPERATOR', 'PERAWAT'].includes(user?.role?.toUpperCase() || '');
   const cards = [
     { href: '/account', title: dict.account.title, description: id ? 'Kelola profil dan keamanan akun' : 'Manage your profile and account security', icon: UserRound },
     { href: '/simrs', title: dict.simrs.title, description: id ? 'Sinkronisasi dan informasi pengiriman SIMRS' : 'SIMRS synchronization and delivery information', icon: Database },

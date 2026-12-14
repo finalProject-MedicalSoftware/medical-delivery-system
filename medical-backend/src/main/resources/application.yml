@@ -19,6 +19,14 @@ server:
     # Sertakan `message` (mis. "robotId sudah terdaftar") di body error agar UI dapat menampilkannya.
     include-message: always
 nevo:
+  simulator:
+    identity:
+      test-enabled: ${NEVO_SIMULATOR_IDENTITY_TEST_ENABLED:false}
+      environment-id: ${NEVO_SIMULATOR_IDENTITY_ENVIRONMENT_ID:}
+  voice:
+    enabled: ${NEVO_VOICE_ENABLED:false}
+    # Synthetic stops only. Real calls remain unavailable pending controller provenance.
+    synthetic-enabled: ${NEVO_VOICE_SYNTHETIC_ENABLED:false}
   hmi:
     integration-enabled: ${NEVO_HMI_INTEGRATION_ENABLED:false}
     clinical-enabled: ${NEVO_HMI_CLINICAL_ENABLED:false}

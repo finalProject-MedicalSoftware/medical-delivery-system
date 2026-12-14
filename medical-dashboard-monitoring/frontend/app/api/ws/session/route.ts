@@ -61,7 +61,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = await currentUser(req);
   if (!user) return unauthorized();
-  if (!['OPERATOR', 'FARMASI'].includes(user.role.toUpperCase())) return forbidden();
+  if (!['OPERATOR', 'PERAWAT'].includes(user.role.toUpperCase())) return forbidden();
   if (!validBffMutation(req)) return NextResponse.json({ error: 'CSRF_ORIGIN_INVALID' }, { status: 403 });
   try {
     const proof = await fetch(`${simrsUrl()}/api/v1/auth/consume-step-up`, {

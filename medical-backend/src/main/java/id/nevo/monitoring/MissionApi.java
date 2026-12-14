@@ -72,7 +72,7 @@ public class MissionApi {
         // These codes can change the medication mission lifecycle, so they cannot
         // be granted as a technical-control shortcut to OPERATOR.
         if ("CMD_CANCEL_MISSION".equals(req.command()) || "CMD_RETURN_TO_DOCK".equals(req.command()))
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Gunakan workflow misi Farmasi");
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Gunakan workflow misi Perawat");
         Integer count = db.queryForObject("SELECT count(*) FROM m_robot WHERE robot_id = ?", Integer.class, robotId);
         if (count == null || count == 0) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Robot tidak ditemukan");

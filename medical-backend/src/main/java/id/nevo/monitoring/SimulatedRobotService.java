@@ -18,6 +18,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 import jakarta.annotation.PreDestroy;
 
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.security.spec.ECGenParameterSpec;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -45,7 +50,32 @@ public class SimulatedRobotService implements RobotAdapter {
 
     // Robot state
     private final String robotId = "NEVO-01";
+    private final UUID identityInstanceId = UUID.randomUUID();
+    private final KeyPair identityKey = newIdentityKey();
     private final String robotName = "Robot Pengantar Obat NEVO #1";
+
+    private static KeyPair newIdentityKey() {
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+            generator.initialize(new ECGenParameterSpec("secp256r1"));
+            return generator.generateKeyPair();
+        } catch (Exception ex) { throw new IllegalStateException("Simulator identity unavailable", ex); }
+    }
+
+    /** Internal process proof; private key never leaves this simulator instance. */
+    SimulatorProof signIdentityChallenge(String environmentId, String challenge) {
+        try {
+            String message = robotId + "\n" + identityInstanceId + "\n" + environmentId + "\n" + challenge;
+            Signature signer = Signature.getInstance("SHA256withECDSA");
+            signer.initSign(identityKey.getPrivate());
+            signer.update(message.getBytes(StandardCharsets.UTF_8));
+            return new SimulatorProof(robotId, identityInstanceId,
+                    Base64.getUrlEncoder().withoutPadding().encodeToString(identityKey.getPublic().getEncoded()),
+                    Base64.getUrlEncoder().withoutPadding().encodeToString(signer.sign()));
+        } catch (Exception ex) { throw new IllegalStateException("Simulator proof unavailable", ex); }
+    }
+
+    record SimulatorProof(String robotId, UUID instanceId, String publicKey, String signature) { }
     private String status = "IDLE"; // IDLE, NAVIGATING, CHARGING, ERROR
     private final String mode = "AUTONOMOUS";
     private double battery = 96.5;
@@ -260,7 +290,7 @@ public class SimulatedRobotService implements RobotAdapter {
         db.update("INSERT INTO t_mission(id, robot_id, waypoint_id, room_code, created_by, status, request_code, simulated, manifest_id, manifest_sequence, patient_mrn, bed_id, placement_updated_at, mission_source, created_at, updated_at) " +
                 "VALUES (?, ?, ?, ?, ?, 'SUBMITTED', ?, true, ?, ?, ?, ?, ?, ?, now(), now())", missionId, robotId, waypointId, roomCode, userName, requestCode,
                 manifestId, manifestSequence, patientMrn, bedId, placementUpdatedAt == null ? null : java.sql.Timestamp.from(placementUpdatedAt), missionSource);
-        db.update("INSERT INTO h_mission_event(mission_id, status, source, message) VALUES (?, 'SUBMITTED', 'FARMASI', ?)",
+        db.update("INSERT INTO h_mission_event(mission_id, status, source, message) VALUES (?, 'SUBMITTED', 'PERAWAT', ?)",
                 missionId, "Perintah navigasi diserahkan ke backend oleh " + userName);
 
         // 2. Transition BACKEND_ACCEPTED
@@ -458,7 +488,7 @@ public class SimulatedRobotService implements RobotAdapter {
             db.update("INSERT INTO h_mission_event(mission_id,status,source,message) VALUES (?,'UNKNOWN',?,?)",
                     nextId, approvalIssue == null ? "BACKEND" : "SIMRS_APPROVAL",
                     approvalIssue == null ? "Destination berubah atau tidak tersedia; antrian simulasi ditahan untuk rekonsiliasi" :
-                            approvalIssue + "; antrian simulasi ditahan untuk rekonsiliasi FARMASI");
+                            approvalIssue + "; antrian simulasi ditahan untuk rekonsiliasi PERAWAT");
             status = "ERROR";
             return;
         }
@@ -489,7 +519,7 @@ public class SimulatedRobotService implements RobotAdapter {
                         "WHERE manifest_id=(SELECT manifest_id FROM t_mission WHERE id=?)", missionId);
                 db.update("INSERT INTO h_mission_event(mission_id,status,source,message) " +
                         "VALUES (?,'UNKNOWN','SIMRS_APPROVAL',?)", missionId,
-                        issue + "; misi antrian ditahan untuk peninjauan FARMASI");
+                        issue + "; misi antrian ditahan untuk peninjauan PERAWAT");
             });
         }
     }
@@ -512,7 +542,7 @@ public class SimulatedRobotService implements RobotAdapter {
             if (existing != null && existing > 0) return;
             db.update("INSERT INTO h_mission_event(mission_id,status,source,message) VALUES " +
                     "(?,'EXECUTING','SIMRS_APPROVAL',?)", missionId,
-                    issue + "; petugas FARMASI perlu meninjau. Berhentinya robot fisik belum dikonfirmasi.");
+                    issue + "; petugas PERAWAT perlu meninjau. Berhentinya robot fisik belum dikonfirmasi.");
             db.update("UPDATE t_manifest_request SET activation_status='RECONCILIATION_REQUIRED' WHERE manifest_id=" +
                     "(SELECT manifest_id FROM t_mission WHERE id=?)", missionId);
         });
@@ -618,8 +648,8 @@ public class SimulatedRobotService implements RobotAdapter {
     private void markCancelled(UUID missionId, String userName) {
         inMissionTransaction(() -> {
             db.update("UPDATE t_mission SET status='CANCELLED', updated_at=now() WHERE id=?", missionId);
-            db.update("INSERT INTO h_mission_event(mission_id, status, source, message) VALUES (?, 'CANCELLED', 'FARMASI', ?)",
-                    missionId, "Misi dibatalkan oleh Farmasi: " + userName);
+            db.update("INSERT INTO h_mission_event(mission_id, status, source, message) VALUES (?, 'CANCELLED', 'PERAWAT', ?)",
+                    missionId, "Misi dibatalkan oleh Perawat: " + userName);
             db.update("INSERT INTO h_access_audit(actor,action,target_type,target_id,outcome) " +
                     "VALUES (?,'MISSION_CANCEL','MISSION',?,'ACCEPTED')", userName, missionId.toString());
             if (outboundSync != null) outboundSync.enqueueMission(missionId, "CANCELLED",
