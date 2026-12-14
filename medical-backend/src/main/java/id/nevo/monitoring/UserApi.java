@@ -14,7 +14,7 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/v1/users")
 public class UserApi {
-    private static final Set<String> ROLES = Set.of("FARMASI", "OPERATOR");
+    private static final Set<String> ROLES = Set.of("PERAWAT", "OPERATOR");
 
     private final JdbcTemplate jdbc;
     private final PasswordEncoder encoder;
@@ -126,7 +126,7 @@ public class UserApi {
     private void validateProfile(String fullName, String role) {
         if (fullName == null || fullName.trim().isEmpty() || fullName.trim().length() > 150)
             throw bad("Nama lengkap 1-150 karakter");
-        if (!ROLES.contains(role)) throw bad("Role harus FARMASI atau OPERATOR");
+        if (!ROLES.contains(role)) throw bad("Role harus PERAWAT atau OPERATOR");
     }
 
     private void lockUsers() {

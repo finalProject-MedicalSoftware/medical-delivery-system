@@ -30,7 +30,7 @@ type SessionView = {
 
 export default function SettingsPage() {
   const { user, request } = useApp();
-  const canManage = ['OPERATOR', 'FARMASI'].includes(user?.role?.toUpperCase() || '');
+  const canManage = ['OPERATOR', 'PERAWAT'].includes(user?.role?.toUpperCase() || '');
   const [view, setView] = useState<SessionView | null>(null);
   const [draft, setDraft] = useState<Endpoints & { wsToken: string }>({ simrsUrl: '', wsUrl: '', wsToken: '' });
   const [saving, setSaving] = useState(false);

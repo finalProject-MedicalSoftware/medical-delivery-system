@@ -237,7 +237,7 @@ export default function MissionDetailPage() {
       </div>
 
       {/* Actions */}
-      {isActive && user?.role?.toUpperCase() === 'FARMASI' && (
+      {isActive && user?.role?.toUpperCase() === 'PERAWAT' && (
         <div className="flex items-center gap-3">
           <button
             onClick={cancelMission}

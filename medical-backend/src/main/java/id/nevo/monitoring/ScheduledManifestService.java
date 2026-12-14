@@ -36,7 +36,7 @@ public class ScheduledManifestService {
     public record ScheduleRequest(MissionPlanningService.ManifestRequest manifest, String scheduledAt, String timezone) { }
 
     public Map<String, Object> create(ScheduleRequest request, String actor) {
-        requireFarmasi(actor);
+        requirePerawat(actor);
         if (request == null || request.manifest() == null || request.manifest().requestId() == null)
             throw bad("Manifest dan requestId wajib diisi");
         Instant due = due(request.scheduledAt(), request.timezone());
@@ -77,7 +77,7 @@ public class ScheduledManifestService {
     public Map<String, Object> detail(UUID id) { return view(byId(id)); }
 
     public Map<String, Object> reschedule(UUID id, String scheduledAt, String timezone, long expectedVersion, String actor) {
-        requireFarmasi(actor);
+        requirePerawat(actor);
         Instant due = due(scheduledAt, timezone);
         return transactions.execute(status -> {
             Map<String, Object> row = byId(id);
@@ -97,7 +97,7 @@ public class ScheduledManifestService {
     }
 
     public Map<String, Object> cancel(UUID id, String actor) {
-        requireFarmasi(actor);
+        requirePerawat(actor);
         return transactions.execute(status -> {
             int updated = db.update("UPDATE t_scheduled_manifest SET state='CANCELLED',version=version+1," +
                     "lease_until=NULL,updated_at=now() WHERE id=? AND state IN ('SCHEDULED','VALIDATION_HOLD')", id);
@@ -129,7 +129,7 @@ public class ScheduledManifestService {
         UUID id = (UUID) claimed.get("id");
         String actor = (String) claimed.get("created_by");
         try {
-            requireFarmasi(actor);
+            requirePerawat(actor);
             MissionPlanningService.ManifestRequest manifest = decode(claimed.get("manifest_payload"));
             planner.validateForSchedule(manifest);
             Map<String, Object> outcome = planner.dispatchScheduled(manifest, actor, id, leaseOwner);
@@ -140,7 +140,7 @@ public class ScheduledManifestService {
             if (updated == 1) audit.record(actor, "SCHEDULE_ACTIVATE", "SCHEDULE", id.toString(), "ACCEPTED");
         } catch (RuntimeException rejected) {
             // A failed lookup, changed patient/bed/request, unavailable robot or revoked
-            // actor always holds the intent for manual FARMASI review.
+            // actor always holds the intent for manual PERAWAT review.
             try {
                 var committed = db.queryForList("SELECT manifest_id FROM t_manifest_request WHERE request_id=" +
                         "(SELECT request_id FROM t_scheduled_manifest WHERE id=?)", id);
@@ -162,11 +162,11 @@ public class ScheduledManifestService {
         }
     }
 
-    private void requireFarmasi(String actor) {
-        Integer count = db.queryForObject("SELECT count(*) FROM m_user WHERE username=? AND active AND role='FARMASI'",
+    private void requirePerawat(String actor) {
+        Integer count = db.queryForObject("SELECT count(*) FROM m_user WHERE username=? AND active AND role='PERAWAT'",
                 Integer.class, actor);
         if (count == null || count != 1) throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                "Pembuat jadwal bukan FARMASI aktif");
+                "Pembuat jadwal bukan PERAWAT aktif");
     }
 
     private Instant due(String timestamp, String zone) {

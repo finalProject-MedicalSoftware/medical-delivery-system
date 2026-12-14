@@ -1,6 +1,6 @@
 /**
  * Frontend config hash reader — receives a JSON snapshot from
- * GET /api/v1/simrs/admin/config (shared OPERATOR/FARMASI Settings).
+ * GET /api/v1/simrs/admin/config (shared OPERATOR/PERAWAT Settings).
  *
  * Saat ini hanya konfigurasi SIMRS; aksi mutasi tetap dilindungi backend dan step-up.
  */

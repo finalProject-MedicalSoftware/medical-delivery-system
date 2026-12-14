@@ -44,11 +44,11 @@ public class ApiErrorSanitizer extends DefaultErrorAttributes {
             "Tidak bisa menghapus akun sendiri",
             "Username 3-64 karakter alfanumerik (boleh _ . -)",
             "Nama lengkap 1-150 karakter",
-            "Role harus FARMASI atau OPERATOR",
+            "Role harus PERAWAT atau OPERATOR",
             "Status aktif wajib diisi",
             "Tidak bisa mengubah role akun sendiri",
             "Akun OPERATOR aktif terakhir harus dipertahankan",
-            "Akun FARMASI aktif terakhir harus dipertahankan",
+            "Akun PERAWAT aktif terakhir harus dipertahankan",
             "Aksi atau kredensial tidak valid",
             "Autentikasi ulang gagal",
             "Autentikasi ulang diperlukan",
@@ -60,7 +60,7 @@ public class ApiErrorSanitizer extends DefaultErrorAttributes {
             "robotId sudah terdaftar",
             // MissionApi
             "command tidak dikenal",
-            "Gunakan workflow misi Farmasi",
+            "Gunakan workflow misi Perawat",
             "Robot tidak ditemukan",
             "waypointId wajib diisi",
             "Misi tidak ditemukan",
@@ -79,7 +79,7 @@ public class ApiErrorSanitizer extends DefaultErrorAttributes {
             "Versi jadwal berubah",
             "Jadwal berubah secara bersamaan",
             "Jadwal sudah diproses; gunakan pembatalan misi yang berlaku",
-            "Pembuat jadwal bukan FARMASI aktif",
+            "Pembuat jadwal bukan PERAWAT aktif",
             "Tanggal, waktu, atau timezone jadwal tidak valid",
             "Manifest tidak dapat disimpan",
             "Snapshot jadwal tidak valid",
@@ -166,6 +166,15 @@ public class ApiErrorSanitizer extends DefaultErrorAttributes {
             // WebhookSimrsController
             "eventId wajib UUID",
             "type wajib diisi",
+            // Audio-only call signaling (no patient or media data in errors).
+            "VOICE_DISABLED", "VOICE_SAFETY_APPROVAL_PENDING", "ROBOT_ID_INVALID",
+            "HMI_OFFLINE_OR_UNBOUND", "STOP_NOT_VERIFIABLE", "ROBOT_BUSY",
+            "LOGIN_REQUIRED", "CALL_RATE_LIMIT", "CALL_NOT_FOUND", "CALL_NOT_PARTICIPANT",
+            "CALL_DEVICE_MISMATCH", "CALL_STATE_INVALID", "CALL_EXPIRED",
+            "CALL_RESTARTED", "SIGNAL_INVALID", "AUDIO_ONLY_REQUIRED",
+            "SIGNAL_RATE_LIMIT", "SIGNAL_ORDER_INVALID", "SIGNAL_KIND_INVALID",
+            "SEQUENCE_INVALID", "PERAWAT_ONLY", "CALL_LOG_FORBIDDEN",
+            "HTTPS_REQUIRED", "BODY_TOO_LARGE", "BODY_INVALID",
             "gagal simpan event");
 
     /** Pesan dinamis yang aman: variabelnya id/status/format, bukan konten sensitif. */

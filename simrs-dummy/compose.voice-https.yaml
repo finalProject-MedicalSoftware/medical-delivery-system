@@ -1,0 +1,24 @@
+# Optional LAN TLS overlay. Both application feature flags remain OFF unless explicitly set.
+services:
+  medical-backend:
+    environment:
+      NEVO_FORWARD_HEADERS_STRATEGY: framework
+      SERVER_SERVLET_SESSION_COOKIE_SECURE: "true"
+  voice-https:
+    image: caddy:2.9-alpine
+    profiles: ["voice-https"]
+    restart: unless-stopped
+    environment:
+      NEVO_VOICE_HOST: ${NEVO_VOICE_HOST:-localhost}
+    ports:
+      - "${NEVO_VOICE_HTTPS_BIND:-127.0.0.1}:${NEVO_VOICE_HTTPS_PORT:-3443}:3443"
+    volumes:
+      - ./Caddyfile.voice:/etc/caddy/Caddyfile:ro
+      - voice_caddy_data:/data
+      - voice_caddy_config:/config
+    depends_on:
+      - dashboard
+      - medical-backend
+volumes:
+  voice_caddy_data:
+  voice_caddy_config:

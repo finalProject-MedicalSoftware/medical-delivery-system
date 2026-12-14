@@ -32,10 +32,10 @@ class Imp07RouteSecurityTest {
         when(db.queryForList(contains("role::text"), eq("operator")))
                 .thenReturn(List.of(java.util.Map.of("role", "OPERATOR", "session_version", 0L)));
         when(db.queryForList(contains("role::text"), eq("farmasi")))
-                .thenReturn(List.of(java.util.Map.of("role", "FARMASI", "session_version", 0L)));
+                .thenReturn(List.of(java.util.Map.of("role", "PERAWAT", "session_version", 0L)));
     }
 
-    @Test void missionAndScheduleMutationsAreFarmasiOnly() throws Exception {
+    @Test void missionAndScheduleMutationsArePerawatOnly() throws Exception {
         mvc.perform(post("/api/v1/missions/manifest").with(user("operator").roles("OPERATOR")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/missions/schedules").with(user("operator").roles("OPERATOR")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
@@ -44,36 +44,51 @@ class Imp07RouteSecurityTest {
                 .andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/simrs/admin/mission/reassign").with(user("operator").roles("OPERATOR")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isForbidden());
-        mvc.perform(post("/api/v1/missions/manifest").with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+        mvc.perform(post("/api/v1/missions/manifest").with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/v1/missions/schedules").with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+        mvc.perform(post("/api/v1/missions/schedules").with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/v1/missions/1/cancel").with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+        mvc.perform(post("/api/v1/missions/1/cancel").with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/v1/simrs/admin/mission/reassign").with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+        mvc.perform(post("/api/v1/simrs/admin/mission/reassign").with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+                .andExpect(status().isOk());
+    }
+
+    @Test void onlyPerawatMayControlVoiceWhileOperatorCanReadLogs() throws Exception {
+        mvc.perform(post("/api/v1/voice/web/calls").with(user("operator").roles("OPERATOR"))
+                        .sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/voice/web/calls").with(user("farmasi").roles("PERAWAT"))
+                        .sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/voice/logs").with(user("operator").roles("OPERATOR"))
+                        .sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/v1/voice/logs").with(user("farmasi").roles("PERAWAT"))
+                        .sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L))
                 .andExpect(status().isOk());
     }
 
     @Test void technicalAndSharedRoutesRespectRole() throws Exception {
-        mvc.perform(post("/api/v1/robots/NEVO-01/commands").with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+        mvc.perform(post("/api/v1/robots/NEVO-01/commands").with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isForbidden());
-        mvc.perform(post("/api/v1/maps/1/activate").with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+        mvc.perform(post("/api/v1/maps/1/activate").with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isForbidden());
-        mvc.perform(get("/api/v1/robots/registry").with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L))
+        mvc.perform(get("/api/v1/robots/registry").with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L))
                 .andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/robots/NEVO-01/commands").with(user("operator").roles("OPERATOR")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isOk());
         mvc.perform(get("/api/v1/users").with(user("operator").roles("OPERATOR")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L))
                 .andExpect(status().isOk());
-        mvc.perform(get("/api/v1/users").with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L))
+        mvc.perform(get("/api/v1/users").with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L))
                 .andExpect(status().isOk());
-        mvc.perform(get("/api/v1/activity-log").with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L))
+        mvc.perform(get("/api/v1/activity-log").with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L))
                 .andExpect(status().isOk());
         mvc.perform(post("/api/v1/integrations/simrs/outbox/1/retry")
-                .with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+                .with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isOk());
         mvc.perform(post("/api/v1/integrations/simrs/delivery-status")
-                .with(user("farmasi").roles("FARMASI")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
+                .with(user("farmasi").roles("PERAWAT")).sessionAttr(SessionAuthorityFilter.SESSION_VERSION_KEY, 0L).with(csrf()))
                 .andExpect(status().isForbidden());
     }
 
@@ -83,9 +98,9 @@ class Imp07RouteSecurityTest {
                 "/api/v1/missions/{id}/cancel", "/api/v1/simrs/admin/mission/reassign",
                 "/api/v1/robots/{id}/commands", "/api/v1/maps/{id}/activate",
                 "/api/v1/integrations/simrs/outbox/{id}/retry",
-                "/api/v1/integrations/simrs/delivery-status"})
+                "/api/v1/integrations/simrs/delivery-status", "/api/v1/voice/web/calls"})
         String post() { return "ok"; }
-        @GetMapping({"/api/v1/robots/registry", "/api/v1/users", "/api/v1/activity-log"})
+        @GetMapping({"/api/v1/robots/registry", "/api/v1/users", "/api/v1/activity-log", "/api/v1/voice/logs"})
         String get() { return "ok"; }
     }
 }

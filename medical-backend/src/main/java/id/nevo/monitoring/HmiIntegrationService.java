@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -33,9 +34,14 @@ import java.util.UUID;
 public class HmiIntegrationService {
     private final JdbcTemplate db;
     private final SimrsClientService simrs;
+    private final SimulatorVoiceIdentityService simulatorIdentity;
     private final SecureRandom random = new SecureRandom();
 
-    public HmiIntegrationService(JdbcTemplate db, SimrsClientService simrs) { this.db = db; this.simrs = simrs; }
+    @Autowired
+    public HmiIntegrationService(JdbcTemplate db, SimrsClientService simrs, SimulatorVoiceIdentityService simulatorIdentity) {
+        this.db = db; this.simrs = simrs; this.simulatorIdentity = simulatorIdentity;
+    }
+    HmiIntegrationService(JdbcTemplate db, SimrsClientService simrs) { this(db, simrs, null); }
 
     static ResponseStatusException reject(HttpStatus status, String message) {
         return new ResponseStatusException(status, message);
@@ -98,12 +104,13 @@ public class HmiIntegrationService {
     public List<Map<String, Object>> devices() {
         List<Map<String, Object>> result = new ArrayList<>();
         for (Map<String, Object> row : db.queryForList(
-                "SELECT device_id,robot_id,public_key,status,proof_at,approved_at,revoked_at,created_at " +
+                "SELECT device_id,robot_id,public_key,status,pairing_scope,proof_at,approved_at,revoked_at,created_at " +
                         "FROM m_hmi_device ORDER BY created_at DESC LIMIT 100")) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("deviceId", row.get("device_id"));
             item.put("robotId", row.get("robot_id"));
             item.put("status", row.get("status"));
+            item.put("pairingScope", row.get("pairing_scope"));
             item.put("fingerprint", sha256((String) row.get("public_key")));
             Timestamp proofAt = (Timestamp) row.get("proof_at");
             item.put("proofReady", proofAt != null && proofAt.toInstant().isAfter(Instant.now().minusSeconds(300)));
@@ -131,6 +138,25 @@ public class HmiIntegrationService {
             throw reject(HttpStatus.CONFLICT, "Kunci perangkat atau robot tidak tersedia untuk pendaftaran");
         }
         return Map.of("deviceId", id, "robotId", robotId, "status", "PENDING", "fingerprint", sha256(normalizedKey));
+    }
+
+    /** Separate test-only pairing. Physical VERIFIED and clinical HMI rights are never inherited. */
+    @Transactional
+    public Map<String, Object> registerSimulatorVoice(String robotId, String publicKey) {
+        if (simulatorIdentity == null) throw reject(HttpStatus.SERVICE_UNAVAILABLE, "SIMULATOR_IDENTITY_DISABLED");
+        if (robotId == null || robotId.isBlank() || publicKey == null || publicKey.isBlank() || publicKey.length() > 1024)
+            throw reject(HttpStatus.BAD_REQUEST, "Robot dan kunci publik wajib ada");
+        UUID attestationId = simulatorIdentity.current(robotId);
+        String normalizedKey = Base64.getUrlEncoder().withoutPadding().encodeToString(key(publicKey).getEncoded());
+        UUID id = UUID.randomUUID();
+        try {
+            db.update("INSERT INTO m_hmi_device(device_id,robot_id,public_key,status,pairing_scope,simulator_attestation_id) " +
+                    "VALUES (?,?,?,'PENDING','SIMULATOR_VOICE_TEST',?)", id, robotId, normalizedKey, attestationId);
+        } catch (DataIntegrityViolationException ex) {
+            throw reject(HttpStatus.CONFLICT, "Kunci perangkat atau robot tidak tersedia untuk pendaftaran");
+        }
+        return Map.of("deviceId", id, "robotId", robotId, "status", "PENDING",
+                "pairingScope", "SIMULATOR_VOICE_TEST", "fingerprint", sha256(normalizedKey));
     }
 
     /** A challenge carries no authorization. It is bound to an operator-registered public key. */
@@ -166,6 +192,18 @@ public class HmiIntegrationService {
             return Map.of("status", "AWAITING_OPERATOR_APPROVAL");
         }
         if (!"ACTIVE".equals(row.get("status"))) throw reject(HttpStatus.FORBIDDEN, "Perangkat dicabut");
+        List<Map<String, Object>> scope = db.queryForList("SELECT robot_id,pairing_scope,simulator_attestation_id " +
+                "FROM m_hmi_device WHERE device_id=?", deviceId);
+        if (scope.size() != 1) throw reject(HttpStatus.UNAUTHORIZED, "Perangkat tidak tersedia");
+        if ("SIMULATOR_VOICE_TEST".equals(scope.get(0).get("pairing_scope"))) {
+            if (simulatorIdentity == null) throw reject(HttpStatus.SERVICE_UNAVAILABLE, "SIMULATOR_IDENTITY_DISABLED");
+            simulatorIdentity.require((String) scope.get(0).get("robot_id"),
+                    (UUID) scope.get(0).get("simulator_attestation_id"));
+            UUID sessionId = UUID.randomUUID();
+            db.update("INSERT INTO h_hmi_session(session_id,device_id,expires_at) VALUES (?,?,now()+interval '5 minutes')",
+                    sessionId, deviceId);
+            return Map.of("status", "SESSION_ISSUED", "sessionId", sessionId, "expiresInSeconds", 300);
+        }
         Integer eligible = db.queryForObject(
                 "SELECT count(*) FROM m_hmi_device d JOIN m_robot r ON r.robot_id=d.robot_id " +
                         "WHERE d.device_id=? AND r.registration_status='VERIFIED'", Integer.class, deviceId);
@@ -177,6 +215,14 @@ public class HmiIntegrationService {
 
     @Transactional
     public void approve(UUID deviceId, String operator) {
+        List<Map<String, Object>> scope = db.queryForList("SELECT robot_id,pairing_scope,simulator_attestation_id " +
+                "FROM m_hmi_device WHERE device_id=?", deviceId);
+        if (scope.size() != 1) throw reject(HttpStatus.NOT_FOUND, "Perangkat tidak tersedia");
+        if ("SIMULATOR_VOICE_TEST".equals(scope.get(0).get("pairing_scope"))) {
+            if (simulatorIdentity == null) throw reject(HttpStatus.SERVICE_UNAVAILABLE, "SIMULATOR_IDENTITY_DISABLED");
+            simulatorIdentity.require((String) scope.get(0).get("robot_id"),
+                    (UUID) scope.get(0).get("simulator_attestation_id"));
+        }
         int updated;
         try {
             updated = db.update("UPDATE m_hmi_device SET status='ACTIVE',approved_by=?,approved_at=now() " +
@@ -200,6 +246,14 @@ public class HmiIntegrationService {
     /** A device session is never sufficient without a fresh per-request P-256 signature. */
     @Transactional
     public Principal authenticate(HttpServletRequest req, String body) {
+        return authenticate(req, body, false);
+    }
+
+    public Principal authenticateVoice(HttpServletRequest req, String body) {
+        return authenticate(req, body, true);
+    }
+
+    private Principal authenticate(HttpServletRequest req, String body, boolean voice) {
         UUID sessionId;
         try { sessionId = UUID.fromString(req.getHeader("X-HMI-Session")); }
         catch (Exception e) { throw reject(HttpStatus.UNAUTHORIZED, "Sesi HMI tidak sah"); }
@@ -215,11 +269,17 @@ public class HmiIntegrationService {
         if (epoch < now - 30 || epoch > now + 30)
             throw reject(HttpStatus.UNAUTHORIZED, "Request HMI kedaluwarsa");
         List<Map<String, Object>> rows = db.queryForList(
-                "SELECT s.device_id,d.robot_id,d.public_key FROM h_hmi_session s JOIN m_hmi_device d ON d.device_id=s.device_id " +
+                "SELECT s.device_id,d.robot_id,d.public_key,d.simulator_attestation_id FROM h_hmi_session s JOIN m_hmi_device d ON d.device_id=s.device_id " +
                         "JOIN m_robot r ON r.robot_id=d.robot_id " +
                         "WHERE s.session_id=? AND s.expires_at>now() AND s.revoked_at IS NULL " +
-                        "AND d.status='ACTIVE' AND r.registration_status='VERIFIED'", sessionId);
+                        (voice ? "AND d.status='ACTIVE' AND d.pairing_scope='SIMULATOR_VOICE_TEST'" :
+                                "AND d.status='ACTIVE' AND d.pairing_scope='PHYSICAL' AND r.registration_status='VERIFIED'"), sessionId);
         if (rows.size() != 1) throw reject(HttpStatus.UNAUTHORIZED, "Sesi HMI tidak sah");
+        if (voice) {
+            if (simulatorIdentity == null) throw reject(HttpStatus.SERVICE_UNAVAILABLE, "SIMULATOR_IDENTITY_DISABLED");
+            simulatorIdentity.require((String) rows.get(0).get("robot_id"),
+                    (UUID) rows.get(0).get("simulator_attestation_id"));
+        }
         String canonical = req.getMethod() + "\n" + req.getRequestURI() + "\n" + sha256(body) + "\n" + sessionId + "\n" + nonce + "\n" + timestamp;
         verify((String) rows.get(0).get("public_key"), canonical, proof);
         int inserted = db.update("INSERT INTO h_hmi_request_nonce(session_id,nonce) VALUES (?,?) ON CONFLICT DO NOTHING", sessionId, nonce);

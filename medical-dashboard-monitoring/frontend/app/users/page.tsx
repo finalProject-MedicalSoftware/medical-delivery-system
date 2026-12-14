@@ -19,10 +19,10 @@ type Row = {
   created_at?: string;
 };
 
-const ROLES = ['FARMASI', 'OPERATOR'] as const;
+const ROLES = ['PERAWAT', 'OPERATOR'] as const;
 
 const rolePill = (role: string) =>
-  role === 'FARMASI' ? 'status-success' : 'status-warning';
+  role === 'PERAWAT' ? 'status-success' : 'status-warning';
 
 export default function UsersPage() {
   const { user, request } = useApp();

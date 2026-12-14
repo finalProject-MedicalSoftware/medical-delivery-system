@@ -6,6 +6,7 @@ import { PageHeading, StatCard } from '../components/NevoUI';
 import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
 import { statusPillClass, missionStatusLabel } from '../lib/mission-status';
+import VoiceCallPanel from '../components/VoiceCallPanel';
 import {
   History, Search, Filter, ChevronRight, RefreshCw, Plus, ClipboardList, Play, CheckCircle2, XCircle,
 } from 'lucide-react';
@@ -64,10 +65,11 @@ export default function MonitoringPage() {
 
   return (
     <div className="missions-page space-y-6">
-      <PageHeading title="Monitoring" description="Pantau status, progres, jadwal, dan riwayat pengantaran obat." actions={<>{user?.role?.toUpperCase() === 'FARMASI' && <Link href="/missions" className="btn-primary flex items-center gap-2"><Plus size={18} />Buat Misi</Link>}<button onClick={() => loadMissions()} className="btn-secondary flex items-center gap-2"><RefreshCw size={18} />{dict.common.refresh}</button></>} />
+      <PageHeading title="Monitoring" description="Pantau status, progres, jadwal, dan riwayat pengantaran obat." actions={<>{user?.role?.toUpperCase() === 'PERAWAT' && <Link href="/missions" className="btn-primary flex items-center gap-2"><Plus size={18} />Buat Misi</Link>}<button onClick={() => loadMissions()} className="btn-secondary flex items-center gap-2"><RefreshCw size={18} />{dict.common.refresh}</button></>} />
       <p className="text-xs txt-sec">{language === 'id'
         ? 'Status misi selesai menunjukkan progres navigasi. Pengambilan obat secara fisik belum dapat dikonfirmasi oleh sistem.'
         : 'A completed mission status reflects navigation progress. Physical medication pickup cannot yet be confirmed by the system.'}</p>
+      {user?.role?.toUpperCase() === 'PERAWAT' && <VoiceCallPanel />}
       <section className="glass-panel p-4 space-y-2" aria-label="Misi terjadwal">
         <h2 className="font-semibold">Misi Terjadwal</h2>
         {schedules.length === 0 ? <p className="text-xs txt-sec">Belum ada jadwal.</p> : schedules.map((schedule) =>
@@ -171,7 +173,7 @@ export default function MonitoringPage() {
                         {missionStatusLabel(m.status, dict)}
                       </span>
                       {m.approvalConflict && <span className="block text-[10px] font-semibold text-rose-700 mt-1">
-                        Persetujuan obat berubah atau belum dapat diverifikasi. Perlu tinjauan FARMASI; Stop fisik tidak terkonfirmasi.
+                        Persetujuan obat berubah atau belum dapat diverifikasi. Perlu tinjauan PERAWAT; Stop fisik tidak terkonfirmasi.
                       </span>}
                       {m.handoffStatus && <span className="block text-[10px] txt-sec mt-1">
                         {language === 'id' ? 'Handoff' : 'Handoff'}: {m.handoffStatus}

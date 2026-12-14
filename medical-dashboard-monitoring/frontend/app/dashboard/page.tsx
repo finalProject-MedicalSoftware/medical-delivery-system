@@ -12,7 +12,7 @@ import {
 
 export default function DashboardPage() {
   const { telemetry, robots, selectedRobotId, selectRobot, selectedRobotConnected, selectedRobotHasTelemetry, request, backendConnected, user } = useApp();
-  const isFarmasi = user?.role?.toUpperCase() === 'FARMASI';
+  const isPerawat = user?.role?.toUpperCase() === 'PERAWAT';
   const { dict, language } = useLanguage();
   const t = dict.dashboard;
   const [deliveries, setDeliveries] = useState<any[]>([]);
@@ -55,13 +55,13 @@ export default function DashboardPage() {
             <p className="font-semibold">{telemetry.activeMissionId}</p>
             <p className="text-sm txt-sec">{telemetry.speed} m/s · ({telemetry.pose.x.toFixed(2)}m, {telemetry.pose.y.toFixed(2)}m)</p>
             <Link href="/monitoring" className="btn-primary inline-flex gap-2 items-center">Monitoring<ArrowRight size={16} /></Link>
-          </div> : <EmptyState icon={ClipboardList} title={language === 'id' ? 'Belum ada misi aktif' : 'No active mission'} description={isFarmasi ? 'Pilih pasien SIMRS untuk membuat pengantaran obat.' : 'Pantau misi pengantaran dari halaman Monitoring.'} action={<Link href={isFarmasi ? '/missions' : '/monitoring'} className="btn-primary inline-flex items-center gap-2">{isFarmasi && <Plus size={20} />}{isFarmasi ? 'Buat Misi' : 'Buka Monitoring'}</Link>} />}
+          </div> : <EmptyState icon={ClipboardList} title={language === 'id' ? 'Belum ada misi aktif' : 'No active mission'} description={isPerawat ? 'Pilih pasien SIMRS untuk membuat pengantaran obat.' : 'Pantau misi pengantaran dari halaman Monitoring.'} action={<Link href={isPerawat ? '/missions' : '/monitoring'} className="btn-primary inline-flex items-center gap-2">{isPerawat && <Plus size={20} />}{isPerawat ? 'Buat Misi' : 'Buka Monitoring'}</Link>} />}
           <Link href="/monitoring" className="text-sm text-accent inline-flex gap-2 items-center">Monitoring<ArrowRight size={14} /></Link>
         </section>
         <section className="glass-panel dashboard-main-card p-6">
           <div className="flex justify-between items-center gap-3 mb-6"><h2 className="section-title"><Bell size={24} />{language === 'id' ? 'Antrean Pengiriman Obat' : 'Medicine Delivery Queue'}</h2><span className="status-pill status-danger">{deliveries.length}</span></div>
           {deliveries.length === 0 ? <EmptyState icon={BedDouble} title={dict.simrs.deliveryEmpty} /> : deliveries.map(del => <article key={del.requestCode} className="delivery-card">
-            <div className="flex items-center gap-3"><BedDouble size={25} className="txt-sec shrink-0" /><div className="min-w-0 flex-1"><h3 className="font-bold">{del.roomName || del.roomCode}</h3><p className="txt-sec text-sm break-all">{del.requestCode}</p></div>{isFarmasi && <Link href={`/missions${del.patientMrn || del.patient?.mrn ? `?mrn=${encodeURIComponent(del.patientMrn || del.patient.mrn)}` : ''}`} aria-label={t.newMission + ' ' + del.requestCode} className="bg-accent text-white rounded-full p-2"><ArrowRight size={20} /></Link>}</div>
+            <div className="flex items-center gap-3"><BedDouble size={25} className="txt-sec shrink-0" /><div className="min-w-0 flex-1"><h3 className="font-bold">{del.roomName || del.roomCode}</h3><p className="txt-sec text-sm break-all">{del.requestCode}</p></div>{isPerawat && <Link href={`/missions${del.patientMrn || del.patient?.mrn ? `?mrn=${encodeURIComponent(del.patientMrn || del.patient.mrn)}` : ''}`} aria-label={t.newMission + ' ' + del.requestCode} className="bg-accent text-white rounded-full p-2"><ArrowRight size={20} /></Link>}</div>
             <div className="text-xs txt-sec mt-3 space-y-1"><p>{t.patient}: {del.patientName ?? del.patient?.fullName ?? '—'} ({del.patientMrn ?? del.mrn ?? del.patient?.mrn ?? '—'})</p><p>{t.medicine}: {del.medicineName ?? del.medicine ?? del.prescription?.medicineName ?? '—'}</p></div>
             {(del.isInfectious ?? del.patient?.isInfectious) && <p className="mt-3 p-2 bg-error/10 text-error rounded-lg text-sm flex gap-2"><ShieldAlert size={16} />{t.infectious} — APD</p>}
             {!(del.isInfectious ?? del.patient?.isInfectious) && del.robotReason && <p className="mt-3 p-2 bg-accent/10 rounded-lg text-sm">{language === 'id' ? 'Alasan robot' : 'Robot reason'}: {del.robotReason}</p>}

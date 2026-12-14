@@ -22,7 +22,7 @@ export default function ScheduledMissionDetailPage() {
     catch (problem) { setError(problem instanceof Error ? problem.message : 'Jadwal tidak tersedia.'); }
   }, [id, request]);
   useEffect(() => { void load(); }, [load]);
-  const editable = user?.role?.toUpperCase() === 'FARMASI' &&
+  const editable = user?.role?.toUpperCase() === 'PERAWAT' &&
     ['SCHEDULED', 'VALIDATION_HOLD'].includes(item?.state || '');
   const change = async (kind: 'RESCHEDULE' | 'CANCEL') => {
     if (!item) return;

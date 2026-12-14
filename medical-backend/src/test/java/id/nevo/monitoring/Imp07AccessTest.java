@@ -33,8 +33,8 @@ class Imp07AccessTest {
     private final JdbcTemplate db = mock(JdbcTemplate.class);
     private final PasswordEncoder encoder = mock(PasswordEncoder.class);
     private final Authentication farmasi = new UsernamePasswordAuthenticationToken(
-            User.withUsername("farmasi").password("hash").roles("FARMASI").build(), "",
-            List.of(new SimpleGrantedAuthority("ROLE_FARMASI")));
+            User.withUsername("farmasi").password("hash").roles("PERAWAT").build(), "",
+            List.of(new SimpleGrantedAuthority("ROLE_PERAWAT")));
 
     @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
@@ -86,7 +86,7 @@ class Imp07AccessTest {
         var response = new MockHttpServletResponse();
         SecurityContextHolder.getContext().setAuthentication(farmasi);
         when(db.queryForList(contains("role::text"), eq("farmasi")))
-                .thenReturn(List.of(Map.of("role", "FARMASI", "session_version", 1L)));
+                .thenReturn(List.of(Map.of("role", "PERAWAT", "session_version", 1L)));
         new SessionAuthorityFilter(db).doFilter(request, response, new MockFilterChain());
         assertEquals(401, response.getStatus());
     }
@@ -97,21 +97,21 @@ class Imp07AccessTest {
         var api = new UserApi(db, encoder, reauth, audit);
         UUID id = UUID.randomUUID();
         when(db.queryForList(contains("FOR UPDATE"), eq(id)))
-                .thenReturn(List.of(Map.of("username", "farmasi", "role", "FARMASI", "active", true)));
+                .thenReturn(List.of(Map.of("username", "farmasi", "role", "PERAWAT", "active", true)));
         when(db.queryForObject(contains("SELECT username"), eq(String.class), eq(id))).thenReturn("farmasi");
         assertThrows(ResponseStatusException.class, () -> api.update(id,
-                new UserApi.UserUpdateReq("Farmasi", "OPERATOR", true), farmasi, new MockHttpServletRequest()));
+                new UserApi.UserUpdateReq("Perawat", "OPERATOR", true), farmasi, new MockHttpServletRequest()));
         assertThrows(ResponseStatusException.class, () -> api.toggle(id, farmasi, new MockHttpServletRequest()));
         verify(db, never()).update(startsWith("UPDATE m_user"), any(Object[].class));
     }
 
-    @Test void lastActiveFarmasiCannotBeDisabledOrDemoted() {
+    @Test void lastActivePerawatCannotBeDisabledOrDemoted() {
         var api = new UserApi(db, encoder, mock(ReauthenticationService.class), mock(AccessAuditService.class));
         UUID id = UUID.randomUUID();
         when(db.queryForList(contains("FOR UPDATE"), eq(id)))
-                .thenReturn(List.of(Map.of("username", "other", "role", "FARMASI", "active", true)));
+                .thenReturn(List.of(Map.of("username", "other", "role", "PERAWAT", "active", true)));
         when(db.queryForObject(contains("SELECT username"), eq(String.class), eq(id))).thenReturn("other");
-        when(db.queryForObject(contains("role=?::user_role"), eq(Integer.class), eq("FARMASI")))
+        when(db.queryForObject(contains("role=?::user_role"), eq(Integer.class), eq("PERAWAT")))
                 .thenReturn(1);
         assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
                 () -> api.update(id, new UserApi.UserUpdateReq("Other", "OPERATOR", true),
@@ -121,7 +121,7 @@ class Imp07AccessTest {
         verify(db, never()).update(startsWith("UPDATE m_user"), any(Object[].class));
     }
 
-    @Test void scheduleRejectsInvalidTimeAndInactiveFarmasi() {
+    @Test void scheduleRejectsInvalidTimeAndInactivePerawat() {
         var service = new ScheduledManifestService(db, mock(MissionPlanningService.class),
                 mock(AccessAuditService.class), new com.fasterxml.jackson.databind.ObjectMapper(),
                 mock(org.springframework.transaction.PlatformTransactionManager.class));
@@ -186,8 +186,8 @@ class Imp07AccessTest {
     }
 
     @Test void newBusinessErrorsRemainReadableWithoutLeakingUnexpectedText() {
-        assertEquals("Role harus FARMASI atau OPERATOR",
-                ApiErrorSanitizer.sanitize("Role harus FARMASI atau OPERATOR", 400));
+        assertEquals("Role harus PERAWAT atau OPERATOR",
+                ApiErrorSanitizer.sanitize("Role harus PERAWAT atau OPERATOR", 400));
         assertEquals("Tanggal, waktu, atau timezone jadwal tidak valid",
                 ApiErrorSanitizer.sanitize("Tanggal, waktu, atau timezone jadwal tidak valid", 400));
         assertEquals("Permintaan gagal (HTTP 500)",
