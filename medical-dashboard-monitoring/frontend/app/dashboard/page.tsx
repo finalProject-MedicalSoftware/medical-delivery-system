@@ -22,7 +22,8 @@ export default function DashboardPage() {
     const load = () => {
       request('integrations/simrs/deliveries').then((res: any) => setDeliveries(Array.isArray(res) ? res : res?.deliveries ?? [])).catch(() => {});
       request('missions?limit=100').then((rows: any[]) => setRecentMissions(
-        (Array.isArray(rows) ? rows : []).filter((mission) => !selectedRobotId || mission.robotId === selectedRobotId).slice(0, 5),
+        (Array.isArray(rows) ? rows : []).filter((mission) => mission.missionSource !== 'RETURN_HOME' &&
+          (!selectedRobotId || mission.robotId === selectedRobotId)).slice(0, 5),
       )).catch(() => {});
     };
     load();

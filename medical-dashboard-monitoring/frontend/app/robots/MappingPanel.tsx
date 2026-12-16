@@ -5,15 +5,14 @@
  *  idle     → hanya panduan + tombol Mulai (field & tombol Hentikan disembunyikan).
  *  starting → modal menunggu: ACK MAPPING_START STARTED → robot restart stack (INIT INITIALIZING…) →
  *             siap (INIT READY setelah restart / READY mode=mapping / MAPPING_STATUS dari slam_supervisor).
- *  active   → tandai titik ruang/bed (ACK FLAGGED), simpan peta (ACK SAVED → robot unggah PGM+YAML ke backend),
+ *  active   → simpan peta (ACK SAVED → robot unggah PGM+YAML ke backend),
  *             hentikan (ACK STOPPED → restart ke navigasi) → idle.
- * ACK/READY hanya bukti robot melapor, bukan bukti peta benar: tinjau peta di halaman Peta sebelum dipakai.
+ * ACK/READY hanya bukti robot melapor, bukan bukti peta benar: tinjau penampil dan waypoint sebelum dipakai.
  */
 import { MutableRefObject, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Circle, Loader2, MapPin, Play, Save, Square, XCircle } from 'lucide-react';
+import { CheckCircle2, Circle, Loader2, Play, Save, Square, XCircle } from 'lucide-react';
 import { confirmDialog, toast } from '../components/Feedback';
 
-type Room = { roomCode: string; name?: string; beds?: { id?: string; number?: string }[] };
 type Phase = 'idle' | 'starting' | 'active' | 'stopping';
 type Wait = { kind: 'start' | 'stop'; robot: string; since: number; acked: boolean; restarting: boolean; message: string; error: string; hidden: boolean };
 
@@ -47,16 +46,10 @@ export default function MappingPanel({ targetId, targetMode, targetStatus, canMo
   const [phases, setPhases] = useState<Record<string, Phase>>({});
   const [wait, setWaitState] = useState<Wait | null>(null);
   const [saved, setSaved] = useState<Record<string, boolean>>({});
-  const [flags, setFlags] = useState<Record<string, string[]>>({});
   const [startedAt, setStartedAt] = useState<Record<string, number>>({});
-  const [rooms, setRooms] = useState<Room[]>([]);
-  const [flagRoom, setFlagRoom] = useState('');
-  const [flagBed, setFlagBed] = useState('');
-  const [flagName, setFlagName] = useState('');
   const [mapName, setMapName] = useState('');
   const [now, setNow] = useState(Date.now());
   const waitRef = useRef<Wait | null>(null);
-  const pendingFlag = useRef<Record<string, string>>({});
   const modeRef = useRef<Record<string, string | undefined>>({});
   modeRef.current[targetId] = targetMode;
 
@@ -64,19 +57,10 @@ export default function MappingPanel({ targetId, targetMode, targetStatus, canMo
   const setPhase = (rid: string, p: Phase) => setPhases((cur) => ({ ...cur, [rid]: p }));
   const phase: Phase = phases[targetId] ?? (isMappingMode(targetMode) ? 'active' : 'idle');
 
-  useEffect(() => {
-    // Ruang/bed SIMRS untuk menamai titik flag (label "RUANG:BED" dipetakan backend saat unggah).
-    fetch('/api/proxy/rooms', { credentials: 'include', cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((data) => setRooms(Array.isArray(data) ? data.filter((x: Room) => x?.roomCode) : []))
-      .catch(() => {});
-  }, []);
-
   const done = (rid: string, kind: Wait['kind']) => {
     setWait(null);
     if (kind === 'start') {
       setPhase(rid, 'active');
-      setFlags((c) => ({ ...c, [rid]: [] }));
       setSaved((c) => ({ ...c, [rid]: false }));
       setStartedAt((c) => ({ ...c, [rid]: Date.now() }));
       toast(`Mode mapping ${rid} siap. Jalankan robot pelan dengan teleop.`, 'success');
@@ -111,15 +95,8 @@ export default function MappingPanel({ targetId, targetMode, targetStatus, canMo
       } else if (cmd === 'MAPPING_STOP' && w && mine && w.kind === 'stop') {
         if (st === 'STOPPED') setWait({ ...w, acked: true, message: 'Robot berhenti mapping dan me-restart ke mode navigasi…' });
         else if (st === 'REJECTED') fail('Robot menolak berhenti: robot tidak sedang mapping.');
-      } else if (cmd === 'MAPPING_FLAG') {
-        const label = pendingFlag.current[rid];
-        if (st === 'FLAGGED') {
-          if (label) setFlags((c) => ({ ...c, [rid]: [...(c[rid] ?? []), label] }));
-          toast(`Titik ${label || ''} ditandai di posisi robot sekarang`, 'success');
-        } else if (st === 'REJECTED') toast('Robot menolak menandai titik (robot harus dalam mode mapping).', 'error');
-        delete pendingFlag.current[rid];
       } else if (cmd === 'MAPPING_SAVE') {
-        if (st === 'SAVED') { setSaved((c) => ({ ...c, [rid]: true })); toast('Peta tersimpan. Robot mengunggah PGM + YAML ke server; cek halaman Peta.', 'success'); }
+        if (st === 'SAVED') { setSaved((c) => ({ ...c, [rid]: true })); toast('Peta tersimpan. Robot mengunggah PGM + YAML ke server; tekan Segarkan untuk meninjau hasilnya.', 'success'); }
         else if (st === 'REJECTED') toast('Robot menolak menyimpan peta. Periksa nama peta dan mode mapping.', 'error');
       }
       return;
@@ -192,12 +169,6 @@ export default function MappingPanel({ targetId, targetMode, targetStatus, canMo
     if (!(await send('MAPPING_STOP', { status: false }))) fail('Perintah tidak terkirim ke gateway. Periksa koneksi robot.');
   };
 
-  const flagGoal = flagRoom ? (flagBed ? `${flagRoom}:${flagBed}` : flagRoom) : (NAME_RE.test(flagName.trim()) ? flagName.trim() : '');
-  const flag = async () => {
-    if (!flagGoal) return;
-    pendingFlag.current[targetId] = flagGoal;
-    if (!(await send('MAPPING_FLAG', { status: true, is_auto: false, goal_name: flagGoal }))) toast('Perintah tandai tidak terkirim.', 'error');
-  };
   const save = async () => {
     const name = mapName.trim();
     if (!NAME_RE.test(name)) return;
@@ -211,7 +182,6 @@ export default function MappingPanel({ targetId, targetMode, targetStatus, canMo
     : '';
   const myWait = wait && wait.robot === targetId ? wait : null;
   const elapsed = myWait ? Math.max(0, Math.round((now - myWait.since) / 1000)) : 0;
-  const myFlags = flags[targetId] ?? [];
   const since = startedAt[targetId];
 
   return (
@@ -227,8 +197,8 @@ export default function MappingPanel({ targetId, targetMode, targetStatus, canMo
           <ol className="text-xs txt-sec list-decimal pl-4 space-y-0.5">
             <li>Letakkan robot di titik awal (posisi ini jadi titik nol peta).</li>
             <li>Tekan <b>Mulai mapping</b>, tunggu robot siap (±1 menit).</li>
-            <li>Jalankan robot pelan dengan teleop; di tiap bed tandai titiknya.</li>
-            <li>Simpan peta, lalu hentikan. Tinjau di halaman Peta → Kirim ke robot.</li>
+            <li>Jalankan robot pelan dengan teleop sampai seluruh area dipetakan.</li>
+            <li>Simpan peta, lalu hentikan. Pilih peta hasilnya di Penampil dan tambahkan waypoint ruang atau kasur.</li>
           </ol>
           <button type="button" className="btn-primary text-sm inline-flex items-center gap-2" disabled={!!blockReason || sending} onClick={() => void start()}>
             <Play size={15} />Mulai mapping
@@ -247,30 +217,8 @@ export default function MappingPanel({ targetId, targetMode, targetStatus, canMo
       {phase === 'active' && (
         <div className="space-y-4">
           <div className="map-card">
-            <p className="map-card-title"><MapPin size={15} />1 · Tandai titik bed</p>
-            <p className="text-xs txt-sec">Hentikan robot tepat di depan bed, pilih ruang/bed SIMRS, lalu Tandai. Robot menyimpan posenya saat ini.</p>
-            <div className="flex items-center gap-2 flex-wrap">
-              <select aria-label="Ruang SIMRS" className="input-field text-xs w-44" value={flagRoom} onChange={(e) => { setFlagRoom(e.target.value); setFlagBed(''); }}>
-                <option value="">— ruang (opsional)</option>
-                {rooms.map((r) => <option key={r.roomCode} value={r.roomCode}>{r.roomCode}{r.name ? ` · ${r.name}` : ''}</option>)}
-              </select>
-              <select aria-label="Bed SIMRS" className="input-field text-xs w-32" value={flagBed} disabled={!flagRoom} onChange={(e) => setFlagBed(e.target.value)}>
-                <option value="">— bed</option>
-                {(rooms.find((r) => r.roomCode === flagRoom)?.beds ?? []).filter((b) => b.number).map((b) => <option key={b.id ?? b.number} value={b.number}>Bed {b.number}</option>)}
-              </select>
-              {!flagRoom && <input aria-label="Nama titik" placeholder="nama titik (mis. DOCK)" value={flagName} onChange={(e) => setFlagName(e.target.value)} className="input-field text-xs w-40" />}
-              <button type="button" className="btn-primary text-xs" disabled={!canMove || sending || !flagGoal} onClick={() => void flag()}>
-                Tandai{flagGoal ? `: ${flagGoal}` : ''}
-              </button>
-            </div>
-            {myFlags.length > 0
-              ? <ul className="flex flex-wrap gap-1.5" aria-label="Titik tertanda">{myFlags.map((x, i) => <li key={`${x}-${i}`} className="map-chip"><CheckCircle2 size={12} />{x}</li>)}</ul>
-              : <p className="text-[11px] txt-sec">Belum ada titik ditandai.</p>}
-          </div>
-
-          <div className="map-card">
-            <p className="map-card-title"><Save size={15} />2 · Simpan peta</p>
-            <p className="text-xs txt-sec">Robot menyimpan peta (PGM + YAML) dan titik, lalu mengunggahnya ke server.</p>
+            <p className="map-card-title"><Save size={15} />1 · Simpan peta</p>
+            <p className="text-xs txt-sec">Robot menyimpan YAML dan PGM yang diperlukan penampil, lalu mengunggahnya ke server untuk ditinjau.</p>
             <div className="flex items-center gap-2 flex-wrap">
               <input aria-label="Nama peta" placeholder="nama peta (mis. lantai2_v1)" value={mapName} onChange={(e) => setMapName(e.target.value)} className="input-field text-xs w-52 font-mono" />
               <button type="button" className="btn-primary text-xs" disabled={!canMove || sending || !NAME_RE.test(mapName.trim())} onClick={() => void save()}>Simpan peta</button>
@@ -280,7 +228,7 @@ export default function MappingPanel({ targetId, targetMode, targetStatus, canMo
           </div>
 
           <div className="map-card">
-            <p className="map-card-title"><Square size={14} />3 · Hentikan mapping</p>
+            <p className="map-card-title"><Square size={14} />2 · Hentikan mapping</p>
             <p className="text-xs txt-sec">{saved[targetId] ? 'Peta sudah tersimpan. Hentikan untuk kembali ke mode navigasi.' : 'Simpan peta dulu; menghentikan sebelum disimpan menghapus hasil mapping.'}</p>
             <button type="button" className={`${saved[targetId] ? 'btn-primary' : 'btn-secondary'} text-xs inline-flex items-center gap-1.5`} disabled={!canMove || sending} onClick={() => void stop()}>
               <Square size={13} />Hentikan mapping

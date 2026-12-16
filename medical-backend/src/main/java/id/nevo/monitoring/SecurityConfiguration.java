@@ -80,6 +80,7 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.POST, "/api/v1/simrs/admin/mission/reassign", "/api/v1/simrs/admin/mission/reassign-batch").hasRole("PERAWAT")
                         // Clinical status is written by the simulator outbox, never by a browser user.
                         .requestMatchers(HttpMethod.POST, "/api/v1/integrations/simrs/delivery-status").denyAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/robots/*/return-home").hasAnyRole("OPERATOR", "PERAWAT")
                         .requestMatchers(HttpMethod.POST, "/api/v1/robots/*/commands").hasRole("OPERATOR")
                         .requestMatchers(HttpMethod.GET, "/api/v1/robots/registry", "/api/v1/robots/*").hasRole("OPERATOR")
                         .requestMatchers(HttpMethod.POST, "/api/v1/robots").hasRole("OPERATOR")

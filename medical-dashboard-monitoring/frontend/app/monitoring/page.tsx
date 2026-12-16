@@ -47,7 +47,8 @@ export default function MonitoringPage() {
     return () => window.clearInterval(timer);
   }, [loadMissions]);
 
-  const robotMissions = missions;
+  // Perjalanan teknis pulang ke homebase tidak dihitung sebagai pengantaran obat.
+  const robotMissions = missions.filter((mission) => mission.missionSource !== 'RETURN_HOME');
   const filteredMissions = robotMissions.filter((m) => {
     if (statusFilter !== 'ALL' && m.status !== statusFilter) return false;
     if (searchQuery) {

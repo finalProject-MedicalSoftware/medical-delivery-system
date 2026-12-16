@@ -62,6 +62,44 @@ public class MissionApi {
     private static final Set<String> ROBOT_COMMANDS = Set.of(
             "CMD_CANCEL_MISSION", "CMD_RETURN_TO_DOCK", "CMD_TELEOP_DRIVE", "CMD_SET_SPEED");
 
+    /** Return home is a dedicated simulated workflow. The browser cannot choose a destination or issue MOVE. */
+    @PostMapping("/robots/{robotId}/return-home")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Map<String, Object> returnHome(@PathVariable String robotId, Authentication user) {
+        if (user == null || user.getAuthorities().stream().noneMatch(a ->
+                "ROLE_OPERATOR".equals(a.getAuthority()) || "ROLE_PERAWAT".equals(a.getAuthority()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Role tidak diizinkan");
+        }
+        if (!(robotAdapter instanceof SimulatedRobotService) || robotService == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "RETURN_HOME_REAL_UNVERIFIED");
+        }
+        String registration = db.queryForList("SELECT registration_status FROM m_robot WHERE robot_id=?", String.class, robotId)
+                .stream().findFirst().orElse(null);
+        if (registration == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Robot tidak ditemukan");
+        if ("DISABLED".equals(registration) || "ARCHIVED".equals(registration)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Robot tidak aktif");
+        }
+        boolean idle = robotAdapter.getRobots().stream().anyMatch(r -> robotId.equals(r.get("robotId"))
+                && Boolean.TRUE.equals(r.get("simulated")) && "IDLE".equals(r.get("status")));
+        if (!idle) throw new ResponseStatusException(HttpStatus.CONFLICT, "Robot simulator tidak IDLE");
+        Integer pending = db.queryForObject("SELECT count(*) FROM t_mission WHERE robot_id=? AND status IN " +
+                "('QUEUED','BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED','EXECUTING')", Integer.class, robotId);
+        if (pending == null || pending != 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Masih ada misi aktif atau antrean");
+        }
+        List<UUID> homes = db.queryForList("SELECT w.id FROM m_waypoint w JOIN m_mapping_import m ON m.id=w.map_id " +
+                "WHERE m.kind='ROS' AND m.active=true AND w.enabled=true AND w.room_code IS NULL AND w.bed_id IS NULL " +
+                "AND upper(trim(w.name))='HOMEBASE' LIMIT 2", UUID.class);
+        if (homes.size() != 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Perlu tepat satu waypoint HOMEBASE aktif pada peta aktif");
+        }
+        UUID commandId = UUID.randomUUID();
+        if (accessAudit != null) accessAudit.record(user.getName(), "RETURN_HOME_REQUEST", "ROBOT", robotId, "ACCEPTED");
+        robotAdapter.executeCommand(commandId, robotId, "CMD_RETURN_TO_DOCK", user.getName(), Map.of("waypointId", homes.get(0).toString()));
+        return Map.of("commandId", commandId, "robotId", robotId, "accepted", true, "simulated", true,
+                "outcome", "ACCEPTED_SIMULATED");
+    }
+
     /** Perintah downlink (kontrak docs/api-contracts/robot-command.md §6); hasil dikirim via WS ROBOT_COMMAND_RESULT. */
     @PostMapping("/robots/{robotId}/commands")
     @ResponseStatus(HttpStatus.ACCEPTED)
