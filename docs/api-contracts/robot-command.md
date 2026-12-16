@@ -94,6 +94,10 @@ Enum tertutup. Menambah jenis perintah = revisi kontrak ini.
 | `CMD_SET_SPEED` | `{ "speed": 0..2 }` wajib | ubah batas kecepatan robot dalam m/s; adapter wajib memetakan ke simulator, ROS/Gazebo, atau controller fisik |
 | `CMD_TELEOP_DRIVE` | `{ "linear": -1..1, "angular": -2..2 }` wajib | perintah manual; adapter wajib memetakan ke simulator, ROS/Gazebo, atau controller fisik |
 
+### Tombol Homebase web (simulator)
+
+`POST /api/v1/robots/{robotId}/return-home` menerima sesi `PERAWAT` atau `OPERATOR` dan tidak menerima koordinat dari browser. Backend hanya menjalankan permintaan pada `ROBOT_MODE=sim`, robot simulator yang `IDLE`, tanpa misi aktif/antrean, dan tepat satu waypoint aktif bernama `HOMEBASE` pada peta ROS yang aktif di web (tanpa kaitan ruang/kasur). Backend meneruskan ID waypoint tersebut ke `CMD_RETURN_TO_DOCK` dan mengaudit aktor. Perjalanan simulator dicatat dengan `mission_source=RETURN_HOME`, tanpa ruang, requestCode, pasien, atau kompartemen. Respons HTTP 202 `ACCEPTED_SIMULATED` berarti permintaan diterima, bukan bukti kedatangan. Pada `ROBOT_MODE=real`, endpoint menolak dengan 409 `RETURN_HOME_REAL_UNVERIFIED`; jalur fisik membutuhkan gate kesiapan controller, peta robot, dan hasil navigasi yang sah sebelum dapat diaktifkan. Endpoint command umum tetap menolak `CMD_RETURN_TO_DOCK` langsung dari browser.
+
 `CMD_SET_SPEED` dan `CMD_TELEOP_DRIVE` bukan command simulator-only. Pada
 setiap adapter, robot harus `IDLE` untuk teleop, nilai harus berada dalam
 batas kontrak, dan safety interlock/watchdog wajib menghentikan gerak saat

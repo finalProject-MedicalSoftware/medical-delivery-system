@@ -375,7 +375,12 @@ input[type=checkbox], input[type=range] { accent-color: var(--accent); }
 .robots-workspace > .robot-control-grid { order: 1; }
 .robots-workspace > dl { order: 2; }
 .robots-workspace > .robot-mapping { order: 3; }
+.robots-workspace > .robot-replies { order: 4; }
 .robots-workspace > dl > div { padding: 10px 12px; }
+.robots-workspace.is-mapping > .robot-mapping { order: 1; }
+.robots-workspace.is-mapping > .robot-control-grid { order: 2; grid-template-columns: minmax(0, 1fr); }
+.robots-workspace.is-mapping > dl { order: 3; }
+.robots-workspace.is-mapping .robot-control-panel { min-height: 0; }
 .robot-preview { min-height: 450px; border: 1px solid var(--border-color); background: linear-gradient(155deg, #F5F5F7, #FFFFFF 40%, #EDEEF1); overflow: hidden; }
 .robot-preview img { height: 370px; width: auto; object-fit: contain; }
 .robot-control-panel { min-height: 450px; display: flex; flex-direction: column; justify-content: space-between; }

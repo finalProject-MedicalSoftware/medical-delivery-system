@@ -290,8 +290,10 @@ public class SimulatedRobotService implements RobotAdapter {
         db.update("INSERT INTO t_mission(id, robot_id, waypoint_id, room_code, created_by, status, request_code, simulated, manifest_id, manifest_sequence, patient_mrn, bed_id, placement_updated_at, mission_source, created_at, updated_at) " +
                 "VALUES (?, ?, ?, ?, ?, 'SUBMITTED', ?, true, ?, ?, ?, ?, ?, ?, now(), now())", missionId, robotId, waypointId, roomCode, userName, requestCode,
                 manifestId, manifestSequence, patientMrn, bedId, placementUpdatedAt == null ? null : java.sql.Timestamp.from(placementUpdatedAt), missionSource);
-        db.update("INSERT INTO h_mission_event(mission_id, status, source, message) VALUES (?, 'SUBMITTED', 'PERAWAT', ?)",
-                missionId, "Perintah navigasi diserahkan ke backend oleh " + userName);
+        db.update("INSERT INTO h_mission_event(mission_id, status, source, message) VALUES (?, 'SUBMITTED', ?, ?)",
+                missionId, "RETURN_HOME".equals(missionSource) ? "BACKEND" : "PERAWAT",
+                "RETURN_HOME".equals(missionSource) ? "Permintaan pulang ke homebase oleh " + userName :
+                        "Perintah navigasi diserahkan ke backend oleh " + userName);
 
         // 2. Transition BACKEND_ACCEPTED
         db.update("UPDATE t_mission SET status='BACKEND_ACCEPTED', updated_at=now() WHERE id=?", missionId);
@@ -719,8 +721,8 @@ public class SimulatedRobotService implements RobotAdapter {
                     if (!"IDLE".equals(status)) {
                         throw new IllegalStateException("Robot NEVO-01 sedang menjalankan misi aktif lain");
                     }
-                    // Misi biasa dengan room_code/request_code kosong (tanpa terusan SIMRS/gateway; mirror lokal tetap jalan).
-                    dispatchMission(dockId, "", userName, "", null);
+                    // Perjalanan teknis tanpa room/request/pasien; tidak menghasilkan intent delivery SIMRS.
+                    dispatchMission(dockId, null, userName, null, null, null, null, null, "RETURN_HOME", null, null);
                 }
                 case "CMD_SET_SPEED" -> {
                     double next = number(params, "speed");

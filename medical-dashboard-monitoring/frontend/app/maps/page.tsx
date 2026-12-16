@@ -2,9 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  UploadCloud,
   Map as MapIcon,
-  Database,
   MapPin,
   RefreshCw,
   CheckCircle2,
@@ -12,13 +10,13 @@ import {
   Trash2,
   Edit2,
   Power,
-  Layers,
   Check,
   ExternalLink,
   X,
 } from 'lucide-react';
 import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import RobotMapDeploy from './RobotMapDeploy';
+import { RobotControlWorkspace } from '../robots/RobotControlWorkspace';
 import { confirmDialog } from '../components/Feedback';
 import MapViewer, { MapMetadata, WaypointItem } from './MapViewer';
 import { useApp } from '../components/AppShell';
@@ -60,13 +58,6 @@ export default function MapsPage() {
   const locale = language === 'id' ? 'id-ID' : 'en-US';
   const isOperator = (user?.role || '').toUpperCase() === 'OPERATOR';
 
-  const [tab, setTab] = useState<'VIEWER' | 'ROS_UPLOAD' | 'SIMRS_UPLOAD' | 'AUDIT'>('VIEWER');
-
-  // File upload states
-  const [yamlFile, setYamlFile] = useState<File | null>(null);
-  const [imageFile, setImageFile] = useState<File | null>(null);
-  const [uploadBusy, setUploadBusy] = useState(false);
-
   // Data states
   const [records, setRecords] = useState<ImportRecord[]>([]);
   const [selectedMapId, setSelectedMapId] = useState<string>('');
@@ -99,7 +90,6 @@ export default function MapsPage() {
   // Load records and rooms
   const loadInitialData = useCallback(async () => {
     try {
-      await request('integrations/simrs/status');
       const mappings: ImportRecord[] = await request('mappings');
       setRecords(mappings);
 
@@ -114,9 +104,7 @@ export default function MapsPage() {
       // Auto-select active ROS map or the first ROS map
       const rosMaps = mappings.filter((m) => m.kind === 'ROS');
       const activeMap = rosMaps.find((m) => m.active) || rosMaps[0];
-      if (activeMap) {
-        setSelectedMapId(activeMap.id);
-      }
+      setSelectedMapId((current) => rosMaps.some((m) => m.id === current) ? current : activeMap?.id ?? '');
     } catch (err: any) {
       notify('error', `${t.loadFail}: ${err.message}`);
     }
@@ -164,40 +152,6 @@ export default function MapsPage() {
     setWpX(x.toFixed(3));
     setWpY(y.toFixed(3));
     notify('info', t.coordCopied.replace('{x}', x.toFixed(3)).replace('{y}', y.toFixed(3)));
-  };
-
-  // Upload handler for SIMRS or ROS
-  const handleUpload = async () => {
-    if (!yamlFile) return;
-    setUploadBusy(true);
-    try {
-      const form = new FormData();
-      let endpoint = '';
-
-      if (tab === 'SIMRS_UPLOAD') {
-        form.append('file', yamlFile);
-        endpoint = 'simrs-mappings/import';
-      } else {
-        if (!imageFile) throw new Error(t.pgmHint);
-        form.append('yaml', yamlFile);
-        form.append('image', imageFile);
-        endpoint = 'maps/import';
-      }
-
-      const res = await request(endpoint, { method: 'POST', body: form });
-      notify('success', `${t.importSuccess} (ID: ${res.id})`);
-      setYamlFile(null);
-      setImageFile(null);
-      await loadInitialData();
-      if (tab === 'ROS_UPLOAD') {
-        setSelectedMapId(res.id);
-        setTab('VIEWER');
-      }
-    } catch (err: any) {
-      notify('error', err.message);
-    } finally {
-      setUploadBusy(false);
-    }
   };
 
   // Web map activation is restricted to OPERATOR.
@@ -333,33 +287,10 @@ export default function MapsPage() {
 
   const rosMaps = records.filter((r) => r.kind === 'ROS');
 
-  const TABS: { id: typeof tab; label: string; icon: typeof MapIcon }[] = [
-    { id: 'VIEWER', label: t.tabViewer, icon: MapIcon },
-    { id: 'ROS_UPLOAD', label: t.tabRosUpload, icon: UploadCloud },
-    { id: 'SIMRS_UPLOAD', label: t.tabSimrsUpload, icon: Database },
-    { id: 'AUDIT', label: t.tabAudit, icon: Layers },
-  ];
-
   return (
     <div className="maps-page space-y-5">
       <PageHeading title={t.title} description={t.subtitle} actions={<div className="maps-heading-actions"><button onClick={loadInitialData} title={dict.common.refresh} className="btn-secondary flex gap-2 items-center"><RefreshCw size={16} />{dict.common.refresh}</button><RobotArtwork variant="head" className="maps-header-art" /></div>} />
-      {/* Tabs */}
-      <div className="nevo-tabs" role="tablist" aria-label={t.title}>
-        {TABS.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            role="tab" aria-selected={tab === id}
-            onClick={() => setTab(id)}
-            className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-xl transition-all border-b-2 ${
-              tab === id
-                ? 'bg-card text-accent border-accent'
-                : 'txt-sec border-transparent hover:txt-main hover:bg-elevated'
-            }`}
-          >
-            <Icon size={16} /> {label}
-          </button>
-        ))}
-      </div>
+      {isOperator && <RobotControlWorkspace mapping />}
 
       {/* Local toast */}
       {message && (
@@ -382,9 +313,8 @@ export default function MapsPage() {
         </div>
       )}
 
-      {/* TAB 1: VIEWER & WAYPOINTS */}
-      {tab === 'VIEWER' && (
-        <div className="space-y-6">
+      <div className="space-y-6">
+          <h2 className="section-title">{t.tabViewer}</h2>
           {/* Map Selector & Activation Bar */}
           <div className="glass-panel maps-overview p-4">
             <div className="maps-metadata">
@@ -511,6 +441,7 @@ export default function MapsPage() {
                   </div>
 
                   <form onSubmit={handleSaveWaypoint} className="space-y-3">
+                      <p className="text-[11px] txt-sec">Untuk tombol Homebase di header, buat satu waypoint bernama <b>HOMEBASE</b> pada peta aktif tanpa memilih ruang atau kasur.</p>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label htmlFor="waypoint-room-code" className="text-[11px] txt-sec font-medium block mb-1">
@@ -791,207 +722,9 @@ export default function MapsPage() {
               <MapIcon size={48} className="mx-auto txt-sec mb-3" />
               <p className="text-base font-semibold txt-main">{t.noMapTitle}</p>
               <p className="text-xs max-w-md mx-auto mt-1 mb-4">{t.noMapHint}</p>
-              <button
-                onClick={() => setTab('ROS_UPLOAD')}
-                className="btn-primary text-xs"
-              >
-                {t.uploadNow}
-              </button>
             </div>
           )}
-        </div>
-      )}
-
-      {/* TAB 2: ROS MAP UPLOAD */}
-      {tab === 'ROS_UPLOAD' && (
-        <div className="max-w-4xl mx-auto w-full space-y-6">
-          <div className="glass-panel p-6">
-            <h2 className="text-base font-bold txt-main mb-1 flex items-center gap-2">
-              <UploadCloud className="text-accent" size={20} />
-              {t.importRos}
-            </h2>
-            <p className="text-xs txt-sec mb-6">{t.rosUploadHint}</p>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <label className="border-2 border-dashed border-base hover:border-accent rounded-2xl p-6 flex flex-col items-center justify-center gap-3 bg-card cursor-pointer transition-colors">
-                <UploadCloud className="text-accent" size={32} />
-                <div className="text-center">
-                  <p className="text-xs font-semibold txt-main">{t.yamlFile}</p>
-                  <p className="text-[11px] txt-sec mt-0.5">{t.yamlHint}</p>
-                </div>
-                <input
-                  accept=".yaml,.yml"
-                  type="file"
-                  className="hidden"
-                  onChange={(e) => setYamlFile(e.target.files?.[0] || null)}
-                />
-                {yamlFile && (
-                  <span className="text-xs font-mono bg-accent-muted text-accent px-3 py-1 rounded-full border border-accent">
-                    {yamlFile.name}
-                  </span>
-                )}
-              </label>
-
-              <label className="border-2 border-dashed border-base hover:border-accent rounded-2xl p-6 flex flex-col items-center justify-center gap-3 bg-card cursor-pointer transition-colors">
-                <MapIcon className="text-accent" size={32} />
-                <div className="text-center">
-                  <p className="text-xs font-semibold txt-main">{t.pgmFile}</p>
-                  <p className="text-[11px] txt-sec mt-0.5">{t.pgmHint}</p>
-                </div>
-                <input
-                  accept=".png,.pgm"
-                  type="file"
-                  className="hidden"
-                  onChange={(e) => setImageFile(e.target.files?.[0] || null)}
-                />
-                {imageFile && (
-                  <span className="text-xs font-mono bg-accent-muted text-accent px-3 py-1 rounded-full border border-accent">
-                    {imageFile.name} ({(imageFile.size / 1024).toFixed(1)} KB)
-                  </span>
-                )}
-              </label>
-            </div>
-
-            <div className="mt-6 flex items-center justify-between pt-4 border-t border-base">
-              <span className="text-[11px] txt-sec">{t.sampleRos}</span>
-              <button
-                disabled={!yamlFile || !imageFile || uploadBusy}
-                onClick={handleUpload}
-                className="btn-primary text-xs flex items-center gap-2"
-              >
-                {uploadBusy ? t.uploading : t.validateSave}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: SIMRS UPLOAD */}
-      {tab === 'SIMRS_UPLOAD' && (
-        <div className="max-w-4xl mx-auto w-full space-y-6">
-          <div className="glass-panel p-6">
-            <h2 className="text-base font-bold txt-main mb-1 flex items-center gap-2">
-              <Database className="text-accent" size={20} />
-              {t.importSimrs}
-            </h2>
-            <p className="text-xs txt-sec mb-6">{t.simrsHint}</p>
-
-            <label className="border-2 border-dashed border-base hover:border-accent rounded-2xl p-8 flex flex-col items-center justify-center gap-3 bg-card cursor-pointer transition-colors">
-              <UploadCloud className="text-accent" size={36} />
-              <div className="text-center">
-                <p className="text-xs font-semibold txt-main">{t.yamlFile}</p>
-                <p className="text-[11px] txt-sec mt-0.5">{t.simrsFormat}</p>
-              </div>
-              <input
-                accept=".yaml,.yml"
-                type="file"
-                className="hidden"
-                onChange={(e) => setYamlFile(e.target.files?.[0] || null)}
-              />
-              {yamlFile && (
-                <span className="text-xs font-mono bg-accent-muted text-accent px-3 py-1 rounded-full border border-accent">
-                  {yamlFile.name} ({(yamlFile.size / 1024).toFixed(1)} KB)
-                </span>
-              )}
-            </label>
-
-            <div className="mt-6 flex items-center justify-between pt-4 border-t border-base">
-              <span className="text-[11px] txt-sec">{t.sampleSimrs}</span>
-              <button
-                disabled={!yamlFile || uploadBusy}
-                onClick={handleUpload}
-                className="btn-primary text-xs flex items-center gap-2"
-              >
-                {uploadBusy ? t.uploading : t.importSimrs}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: AUDIT LOG */}
-      {tab === 'AUDIT' && (
-        <div className="max-w-5xl mx-auto w-full space-y-6">
-          <div className="glass-panel p-6">
-            <h2 className="text-base font-bold txt-main mb-4 flex items-center gap-2">
-              <Layers className="text-accent" size={20} />
-              {t.auditLog}
-            </h2>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-base txt-sec pb-2">
-                    <th className="py-2.5 px-3">{t.tableType}</th>
-                    <th className="py-2.5 px-3">{t.tableFile}</th>
-                    <th className="py-2.5 px-3">{t.tableUploader}</th>
-                    <th className="py-2.5 px-3">{t.tableTime}</th>
-                    <th className="py-2.5 px-3">{t.activeOnWeb}</th>
-                    <th className="py-2.5 px-3 text-right">{t.tableActions}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-base">
-                  {records.map((r) => (
-                    <tr key={r.id} className="hover:bg-elevated">
-                      <td className="py-3 px-3">
-                        <span
-                          className={`px-2 py-0.5 rounded font-mono text-[10px] ${
-                            r.kind === 'ROS'
-                              ? 'bg-accent-muted text-accent border border-accent/40'
-                              : 'bg-success/20 text-success border border-success/40'
-                          }`}
-                        >
-                          {r.kind}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 font-medium txt-main">
-                        {r.file_name}
-                        <p className="text-[10px] font-mono txt-sec">{r.id}</p>
-                      </td>
-                      <td className="py-3 px-3 txt-sec">{r.created_by}</td>
-                      <td className="py-3 px-3 txt-sec">
-                        {new Date(r.created_at).toLocaleString(locale)}
-                      </td>
-                      <td className="py-3 px-3">
-                        {r.active ? (
-                          <span className="text-success font-semibold flex items-center gap-1">
-                            <CheckCircle2 size={13} /> {t.activeOnWeb}
-                          </span>
-                        ) : (
-                          <span className="txt-sec">{t.webArchive}</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        {r.kind === 'ROS' && (
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              onClick={() => {
-                                setSelectedMapId(r.id);
-                                setTab('VIEWER');
-                              }}
-                              className="btn-ghost text-xs"
-                            >
-                              {t.viewMap}
-                            </button>
-                            {isOperator && !r.active && (
-                              <button
-                                onClick={() => handleActivateMap(r.id)}
-                                className="btn-primary text-xs"
-                              >
-                                {t.activateWeb}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
+      </div>
     </div>
   );
 }
