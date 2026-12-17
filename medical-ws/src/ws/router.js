@@ -72,6 +72,7 @@ async function handleSI(socket, data) {
     }
     logger.info(`[Router] robot cocok dengan registry, identitas fisik belum terautentikasi: ${data.robot_id}`);
     send(socket, { code: 'ACK_SOFT', data: { robot_id: data.robot_id, authenticated: false, timestamp: new Date().toISOString() } });
+    broadcastToUis(presenceFrame(data.robot_id, true, sessionManager.get(socket)), data.robot_id);
     return;
   }
   if (data.type === 'UI') {
@@ -116,6 +117,11 @@ async function handleSI(socket, data) {
     }
     logger.info(`[Router] UI terdaftar (SI, ${auth}): ${uiId}`);
     send(socket, { code: 'ACK_SOFT', data: { ui_id: uiId, auth, timestamp: new Date().toISOString() } });
+    // UI yang baru tersambung (dashboard restart, tablet baru buka) langsung tahu robot mana yang tersambung.
+    for (const robotId of sessionManager.listRobots()) {
+      const rs = sessionManager.get(sessionManager.getRobot(robotId));
+      if (rs) send(socket, presenceFrame(robotId, true, rs));
+    }
     return;
   }
   send(socket, { code: 'ERROR', data: { error: 'INVALID_SI', message: 'type wajib ROBOT atau UI' } });
@@ -268,8 +274,33 @@ function handleDisconnect(socket) {
       freshness: 'UNKNOWN', device_authenticated: false }
   };
   broadcastToUis(frame, robotId);
+  broadcastToUis(presenceFrame(robotId, false, session), robotId);
   kafkaProducer.produce(TOPICS.SIMRS_ROBOT_EVENTS, frame, robotId)
     .catch((err) => logger.error('[Router] publish robot OFFLINE gagal:', err.message));
+}
+
+/**
+ * Kehadiran robot di gateway (hanya koneksi, BUKAN bukti robot siap atau aman bergerak). Robot idle tidak mengirim
+ * frame, jadi tanpa ini dashboard menganggapnya offline setelah TTL, dan tablet tidak tahu robot sedang restart.
+ * Tidak dikirim ke Kafka.
+ */
+function presenceFrame(robotId, online, session) {
+  return {
+    code: 'ROBOT_PRESENCE',
+    message_id: generateMessageId(),
+    // Tanpa gatewayReceiveSequence: urutan itu milik frame telemetri; presence yang menyalipnya membuat BATTERY/POSITION ditolak relay sebagai basi.
+    data: { robot_id: robotId, online, timestamp: new Date().toISOString(),
+      sessionEpoch: session ? session.sessionEpoch : undefined,
+      freshness: 'UNKNOWN', device_authenticated: false }
+  };
+}
+
+/** Denyut kehadiran semua robot yang tersambung (dipanggil berkala server.js). */
+function broadcastPresence() {
+  for (const robotId of sessionManager.listRobots()) {
+    const rs = sessionManager.get(sessionManager.getRobot(robotId));
+    if (rs) broadcastToUis(presenceFrame(robotId, true, rs), robotId);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -509,5 +540,5 @@ async function handleIncoming(socket, rawData) {
   }
 }
 
-module.exports = { handleIncoming, handleDisconnect, sendError, send, deliverRobotCommand, deliverHmiBrief, pairing,
+module.exports = { handleIncoming, handleDisconnect, broadcastPresence, sendError, send, deliverRobotCommand, deliverHmiBrief, pairing,
   _internal: { setDeviceRegistry: (r) => { deviceRegistry = r; } } };

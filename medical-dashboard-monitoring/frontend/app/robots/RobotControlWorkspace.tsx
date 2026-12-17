@@ -65,6 +65,11 @@ function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
   if (f.code === 'READY' && next.diag !== 'INITIALIZING' && next.diag !== 'FAILED') next.status = d.status === 'OFFLINE' ? 'OFFLINE' :
     d.device_authenticated === true ? (d.status || 'UNKNOWN') : d.ready === true ? 'READY_UNVERIFIED' : 'UNKNOWN';
   if ((f.code === 'MAPPING_STATUS' || f.code === 'POSITION') && typeof d.mode === 'string') next.mode = d.mode;
+  // Kehadiran dari gateway (mirror trackRoster): idle tetap tersambung; putus = OFFLINE.
+  if (f.code === 'ROBOT_PRESENCE') {
+    if (d.online === false) next.status = 'OFFLINE';
+    else if (next.status === 'UNKNOWN' || next.status === 'OFFLINE') next.status = 'CONNECTED';
+  }
   // READY hanya dikirim robot saat konek; bila terlewat (mis. dashboard restart), telemetri segar = terhubung.
   if (next.status === 'UNKNOWN' && f.code !== 'READY' && f.code !== 'ERROR') next.status = 'CONNECTED';
   if (f.code === 'READY' && typeof d.mode === 'string') next.mode = d.mode;
@@ -164,8 +169,11 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
   // (uji robot fisik yang diawasi). Teleop teknis hanya OPERATOR (baseline peran §8). Robot TIFA menerima
   // TELEOP tanpa syarat mode, jadi bukti status/mode tidak diminta saat dibuka.
   const canMove = motionAllowed && connected && !!target && user?.role?.toUpperCase() === 'OPERATOR';
-  const gate = useRef({ canMove, targetId, connected });
-  gate.current = { canMove, targetId, connected };
+  // Di halaman Peta teleop hanya ada saat robot dalam mode mapping; di /robots selalu ada.
+  const teleopOn = !mapping || /^mapping$/i.test(String(target?.mode ?? ''));
+  const canTeleop = canMove && teleopOn;
+  const gate = useRef({ canMove: canTeleop, targetId, connected });
+  gate.current = { canMove: canTeleop, targetId, connected };
 
   // ---- teleop: all inputs share one gate and one cancellation path ----
   const held = useRef(new Map<string, Vec>());
@@ -239,8 +247,8 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
   };
 
   useEffect(() => {
-    if (activeTarget.current && (!canMove || activeTarget.current !== targetId)) stopRef.current();
-  }, [canMove, targetId]);
+    if (activeTarget.current && (!canTeleop || activeTarget.current !== targetId)) stopRef.current();
+  }, [canTeleop, targetId]);
 
   useEffect(() => {
     // QWE/ASD/ZC: serong = maju/mundur sambil belok (robot diferensial, tanpa geser samping).
@@ -408,7 +416,7 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
         </dl>
 
         <div className="robot-control-grid">{!mapping && <figure className="robot-preview"><RobotArtwork variant="fullbody" /><figcaption>{language === 'id' ? 'Ilustrasi desain robot NEVO · bukan video langsung. Feed kamera belum tersedia.' : 'NEVO design illustration · not a live video. Camera feed unavailable.'}</figcaption></figure>}{/* Teleop: tombol hold + WASD */}
-        <div className="robot-control-panel glass-panel p-5 space-y-3">
+        {teleopOn && <div className="robot-control-panel glass-panel p-5 space-y-3">
           <h2 className="section-title">Teleop (Manual)</h2>
           {!connected && <p role="status" className="rounded-xl bg-warning/10 text-warning p-3 text-xs">{language === 'id' ? 'Koneksi robot belum tersedia. Periksa Pengaturan Sistem sebelum mengendalikan robot.' : 'Robot connection unavailable. Check System Settings before controlling the robot.'}</p>}
           {connected && targetId && !canMove && <p role="status" className="rounded-xl bg-warning/10 text-warning p-3 text-xs">{language === 'id' ? 'Gerak manual diblokir sampai autentikasi perangkat tersedia. Status koneksi bukan bukti READY.' : 'Manual movement is blocked until device authentication is available. Connection is not proof of READY.'}</p>}
@@ -435,7 +443,7 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
             ))}
           </div>
           <p className="text-[11px] txt-sec">{t.wasdHint} · 100% = batas gateway TELEOP_MAX_LINEAR/ANGULAR.</p>
-        </div>
+        </div>}
 
         </div>
         {mapping && (

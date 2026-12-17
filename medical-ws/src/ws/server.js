@@ -83,6 +83,8 @@ function startHeartbeat() {
     });
   }, config.PING_INTERVAL_MS);
   interval.unref();
+  // Kehadiran robot untuk dashboard/tablet; interval jauh di bawah TTL telemetri relay (45 dtk).
+  setInterval(() => router.broadcastPresence(), 15_000).unref();
 }
 
 function clearAlive(socket) {

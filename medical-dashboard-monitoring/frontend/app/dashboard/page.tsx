@@ -37,6 +37,7 @@ export default function DashboardPage() {
   })();
 
   const hasRobot = backendConnected && Boolean(selectedRobotId) && robots.some((robot) => robot.robotId === selectedRobotId);
+  const showBattery = selectedRobotConnected && (selectedRobotHasTelemetry || telemetry.batteryKnown === true);
   return (
     <div className="dashboard-page space-y-6">
       <PageHeading title="Dashboard" description={t.subtitle} robot actionsPlacement="below" actions={<label className="block w-full"><span className="sr-only">{language === 'id' ? 'Robot aktif' : 'Active robot'}</span><select className="input-field" value={selectedRobotId} onChange={(event) => selectRobot(event.target.value)} disabled={!robots.length}><option value="">{language === 'id' ? 'Pilih robot' : 'Select robot'}</option>{robots.map((robot) => <option key={robot.robotId} value={robot.robotId}>{robot.model || robot.name || robot.robotId}</option>)}</select></label>} />
@@ -44,8 +45,8 @@ export default function DashboardPage() {
         <StatCard label={t.robotStatus} value={hasRobot ? telemetry.status : '—'} icon={Activity}>
           {hasRobot ? <div className="flex flex-wrap gap-2"><span>{telemetry.mode}</span><span className={`status-pill ${telemetry.simulated ? 'status-warning' : 'status-success'}`}>{telemetry.simulated ? dict.common.simulated : dict.common.real}</span></div> : dict.common.noData}
         </StatCard>
-        <StatCard label={dict.header.battery} value={selectedRobotHasTelemetry ? `${telemetry.battery.toFixed(1)}%` : '—'} icon={Battery} tone="success">
-          {selectedRobotHasTelemetry && <div className="battery-track"><div className={`battery-fill ${telemetry.battery <= 20 ? 'low' : ''}`} style={{ width: `${Math.min(100, telemetry.battery)}%` }} /></div>}
+        <StatCard label={dict.header.battery} value={showBattery ? `${telemetry.battery.toFixed(1)}%` : '—'} icon={Battery} tone="success">
+          {showBattery && <div className="battery-track"><div className={`battery-fill ${telemetry.battery <= 20 ? 'low' : ''}`} style={{ width: `${Math.min(100, telemetry.battery)}%` }} /></div>}
         </StatCard>
       </div>
       <div className="dashboard-panels">

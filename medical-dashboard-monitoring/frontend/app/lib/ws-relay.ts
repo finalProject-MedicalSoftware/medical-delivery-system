@@ -76,6 +76,14 @@ function trackRoster(frame: any): boolean {
   if (typeof id !== 'string' || !id) return false;
   const e: RosterEntry = state.roster.get(id) ?? { robot_id: id, lastCode: frame.code, lastSeen: 0, status: 'UNKNOWN', position: null, battery: null };
   const d = frame.data || {};
+  if (frame.code === 'ROBOT_PRESENCE') {
+    // Presence tidak ikut guard urutan telemetri (tidak membawa sequence); hanya mengatur status tersambung/putus.
+    e.lastSeen = Date.now();
+    if (d.online === false) e.status = 'OFFLINE';
+    else if (e.status === 'UNKNOWN' || e.status === 'OFFLINE') e.status = 'CONNECTED';
+    state.roster.set(id, e);
+    return true;
+  }
   const epoch = d.sessionEpoch;
   const sequence = d.gatewayReceiveSequence;
   if (Number.isSafeInteger(epoch) && epoch > 0 &&
@@ -101,6 +109,11 @@ function trackRoster(frame: any): boolean {
   if ((frame.code === 'READY' || frame.code === 'MODE') && typeof d.mode === 'string') e.mode = d.mode;
   if (frame.code === 'ERROR' && e.diag !== 'FAILED') e.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
   if (frame.code === 'POSITION' && typeof d.mode === 'string') e.mode = d.mode;
+  // Kehadiran dari gateway (denyut 15 dtk): robot idle tetap tercatat tersambung; putus = OFFLINE. Bukan bukti siap gerak.
+  if (frame.code === 'ROBOT_PRESENCE') {
+    if (d.online === false) e.status = 'OFFLINE';
+    else if (e.status === 'UNKNOWN' || e.status === 'OFFLINE') e.status = 'CONNECTED';
+  }
   // READY hanya dikirim robot saat konek; bila terlewat (relay/dashboard restart), telemetri segar = terhubung.
   if (e.status === 'UNKNOWN' && frame.code !== 'READY' && frame.code !== 'ERROR') e.status = 'CONNECTED';
   state.roster.set(id, e);

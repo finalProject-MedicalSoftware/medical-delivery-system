@@ -214,6 +214,19 @@ public class RealMissionService {
         }
     }
 
+    /** Perawat membatalkan satu misi aktif (mode real). Mengembalikan robot_id; null bila misi tidak ada/tidak aktif. */
+    public String cancelMission(UUID missionId, String userName) {
+        List<Map<String, Object>> rows = db.queryForList(
+                "SELECT id, robot_id, request_code, room_code FROM t_mission WHERE id=? AND status IN " + ACTIVE, missionId);
+        if (rows.isEmpty()) return null;
+        Map<String, Object> m = rows.get(0);
+        if (db.update("UPDATE t_mission SET status='CANCELLED', updated_at=now() WHERE id=? AND status IN " + ACTIVE, missionId) == 0) return null;
+        event(missionId, "CANCELLED", "OPERATOR", "Misi dibatalkan oleh " + userName);
+        broadcast(m, "CANCELLED", "Misi dibatalkan oleh perawat");
+        postSimrs(missionId, (String) m.get("request_code"), "CANCELLED", "Misi pengantaran dibatalkan oleh " + userName, null);
+        return (String) m.get("robot_id");
+    }
+
     private void started(String robotId) {
         for (Map<String, Object> m : activeMissions(robotId, "('BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED')")) {
             UUID id = (UUID) m.get("id");
@@ -346,6 +359,34 @@ public class RealMissionService {
     }
 
     /** "x,y,yaw" (meter,meter,radian) -> peta; kosong/rusak -> null (robot tidak diperintah pulang otomatis). */
+    /** robotId -> {waktu mulai (ms), jumlah percobaan}; lihat armHomeRelease. */
+    private final java.util.concurrent.ConcurrentHashMap<String, long[]> homeRelease = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Robot yang tiba lewat MOVE HOMEBASE tunggal berhenti PAUSED menunggu PICKUP_CONFIRM(-1) dan flag move-tunggalnya tidak bersih,
+     * sehingga misi berikutnya kacau dan tidak pulang sendiri di akhir. Robot mengabaikan PICKUP_CONFIRM bila tidak PAUSED, jadi
+     * kirim berkala sampai ~5 menit; berhenti begitu ada misi baru agar tidak pernah menjadi konfirmasi pengambilan palsu.
+     */
+    public void armHomeRelease(String robotId) { homeRelease.put(robotId, new long[]{System.currentTimeMillis(), 0}); }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 8000)
+    void releaseAtHome() {
+        for (Map.Entry<String, long[]> e : homeRelease.entrySet()) {
+            String robotId = e.getKey();
+            long[] st = e.getValue();
+            Integer newer = db.queryForObject("SELECT count(*) FROM t_mission WHERE robot_id=? AND (status IN " + ACTIVE +
+                    " OR created_at > to_timestamp(?/1000.0))", Integer.class, robotId, st[0]);
+            if ((newer != null && newer > 0) || ++st[1] > 40) { homeRelease.remove(robotId); continue; }
+            try {
+                publisher.publishCommandChecked(Map.of("commandId", UUID.randomUUID(), "robotId", robotId, "command", "CMD_PICKUP_CONFIRM",
+                        "issuedBy", "SYSTEM_HOME_RELEASE", "params", Map.of("sequence", -1)));
+            } catch (RuntimeException ex) { /* robot/gateway belum siap: coba lagi di tick berikut */ }
+        }
+    }
+
+    /** Pose homebase dari NEVO_HOME_BASE ("x,y,yaw" frame map); null bila belum dikonfigurasi. */
+    public Map<String, Object> homeBasePose() { return parseHomeBase(homeBase); }
+
     static Map<String, Object> parseHomeBase(String raw) {
         if (raw == null || raw.isBlank()) return null;
         String[] p = raw.split(",");

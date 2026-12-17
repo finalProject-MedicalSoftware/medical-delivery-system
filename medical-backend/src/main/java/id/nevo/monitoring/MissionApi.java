@@ -70,6 +70,17 @@ public class MissionApi {
                 "ROLE_OPERATOR".equals(a.getAuthority()) || "ROLE_PERAWAT".equals(a.getAuthority()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Role tidak diizinkan");
         }
+        if (realMissions != null && robotAdapter instanceof RealRobotAdapter) {
+            // Robot fisik: hanya satu pose homebase dari konfigurasi server, robot VERIFIED, tanpa misi aktif.
+            // Perintah diterima/ACK bukan bukti robot sudah tiba; Perawat/Operator tetap memantau fisik.
+            realMissions.requireDispatchable(robotId);
+            Map<String, Object> home = realMissions.homeBasePose();
+            if (home == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "NEVO_HOME_BASE belum dikonfigurasi di server");
+            UUID realCommandId = UUID.randomUUID();
+            if (accessAudit != null) accessAudit.record(user.getName(), "RETURN_HOME_REQUEST", "ROBOT", robotId, "ACCEPTED");
+            robotAdapter.executeCommand(realCommandId, robotId, "CMD_RETURN_TO_DOCK", user.getName(), Map.of("dest", home));            return Map.of("commandId", realCommandId, "robotId", robotId, "accepted", true, "simulated", false,
+                    "outcome", "COMMAND_SENT_ARRIVAL_UNVERIFIED");
+        }
         if (!(robotAdapter instanceof SimulatedRobotService) || robotService == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "RETURN_HOME_REAL_UNVERIFIED");
         }
@@ -288,6 +299,14 @@ public class MissionApi {
 
     @PostMapping("/missions/{id}/cancel")
     public Map<String, Object> cancelMission(@PathVariable UUID id, Authentication user) {
+        if (realMissions != null) {
+            String robotId = realMissions.cancelMission(id, user.getName());
+            if (robotId == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Misi tidak ditemukan atau sudah tidak aktif");
+            // Hentikan navigasi robot juga (perintah henti, bukan gerak); gagal kirim tidak membatalkan pembatalan di backend.
+            try { robotAdapter.executeCommand(UUID.randomUUID(), robotId, "CMD_CANCEL_MISSION", user.getName(), Map.of()); }
+            catch (RuntimeException e) { /* robot offline: status misi tetap CANCELLED */ }
+            return Map.of("id", id.toString(), "status", "CANCELLED");
+        }
         try {
             return simulator().cancelMission(id, user.getName());
         } catch (IllegalArgumentException e) {
