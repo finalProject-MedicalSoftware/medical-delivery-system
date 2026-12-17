@@ -52,6 +52,13 @@ public class RealMissionService {
     @Value("${nevo.robot.compartments-per-tray:6}")
     private int compartmentsPerTray = 6;
 
+    /**
+     * Robot berputar 180° di tujuan tanpa mengubah kode navigasi: tiap stop k dikirim sebagai dua goal,
+     * 2k-1 (datang, menghadap depan) dan 2k (posisi sama, yaw + π). Matikan lewat ROBOT_TURN_AT_DESTINATION=false.
+     */
+    @Value("${nevo.robot.turn-at-destination:false}")
+    private boolean turnAtDestination;
+
     private final JdbcTemplate db;
     private final InternalPublisher publisher;
     private final SimrsClientService simrs;
@@ -123,6 +130,12 @@ public class RealMissionService {
             dest.put("y", ((Number) wp.get("y")).doubleValue());
             dest.put("yaw", ((Number) wp.get("yaw")).doubleValue());
             trayTasks.add(Map.of("tray", s.compartmentNo() == null ? 0 : s.compartmentNo(), "dest", dest, "goalId", i + 1));
+            if (turnAtDestination) {
+                double yaw = (double) dest.get("yaw") + Math.PI;
+                Map<String, Object> turned = new LinkedHashMap<>(dest);
+                turned.put("yaw", Math.atan2(Math.sin(yaw), Math.cos(yaw)));
+                trayTasks.add(Map.of("tray", s.compartmentNo() == null ? 0 : s.compartmentNo(), "dest", turned, "goalId", i + 1));
+            }
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("missionId", missionId);
             m.put("robotId", robotId);
@@ -167,7 +180,11 @@ public class RealMissionService {
             }
             case "GOAL_COMPLETE" -> {
                 Object seq = data.get("sequence");
-                if (seq instanceof Number n && n.intValue() >= 1) arrived(robotId, n.intValue());
+                if (seq instanceof Number n && n.intValue() >= 1) {
+                    if (!turnAtDestination) arrived(robotId, n.intValue());
+                    else if (n.intValue() % 2 == 1) arrived(robotId, (n.intValue() + 1) / 2);
+                    else log.info("GOAL_COMPLETE seq={} robot={}: selesai berputar", n, robotId); // bukan pengantaran baru
+                }
             }
             case "ERROR" -> {
                 String msg = Objects.toString(data.get("error_message"), "");
@@ -177,8 +194,10 @@ public class RealMissionService {
             case "ROBOT_STUCK" -> note(robotId, "Robot tersangkut: " + data.get("reason"));
             case "PICKUP_CONFIRM" -> {
                 Object seq = data.get("sequence");
-                if (seq instanceof Number n) pickup(robotId, n.intValue(), !Boolean.FALSE.equals(data.get("collected")),
-                        Objects.toString(data.get("method"), "UNKNOWN"));
+                // Mode putar: seq ganjil hanya menyuruh robot berputar, bukan bukti obat diambil.
+                if (seq instanceof Number n && (!turnAtDestination || n.intValue() % 2 == 0))
+                    pickup(robotId, turnAtDestination ? n.intValue() / 2 : n.intValue(),
+                            !Boolean.FALSE.equals(data.get("collected")), Objects.toString(data.get("method"), "UNKNOWN"));
             }
             default -> { }
         }
@@ -203,6 +222,8 @@ public class RealMissionService {
             db.update("UPDATE t_mission SET status='EXECUTING', updated_at=now() WHERE id=?", id);
             event(id, "EXECUTING", "ROBOT", "Robot memulai navigasi");
             broadcast(m, "EXECUTING", "Robot memulai perjalanan");
+            // SIMRS menolak IN_TRANSIT dari DELIVERY_REQUESTED; kalau sudah PENDING_INTEGRATION, 422 pertama ini tidak berdampak.
+            postSimrs(id, (String) m.get("request_code"), "PENDING_INTEGRATION", "Robot " + robotId + " mengambil permintaan pengantaran", null);
             postSimrs(id, (String) m.get("request_code"), "IN_TRANSIT", "Robot " + robotId + " dalam perjalanan ke ruang " + m.get("room_code"), null);
         }
     }
@@ -246,6 +267,7 @@ public class RealMissionService {
             data.put("robot_id", robotId);
             data.put("sequence", sequence);
             data.put("items", items);
+            if (turnAtDestination) data.put("rotateSequence", sequence * 2);
             if (hmi != null && hmi.path("patient").isObject()) data.put("patient", JSON.convertValue(hmi.path("patient"), Map.class));
             if (hmi != null && hmi.path("scheduleUrl").isTextual()) data.put("scheduleUrl", hmi.path("scheduleUrl").asText());
             if (compartment != null && compartment >= 0 && compartmentsPerTray > 0) {

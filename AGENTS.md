@@ -533,9 +533,9 @@ Jangan mengarang evidence, test results, atau data database.
 Target final NEVO menggunakan dua role:
 
 - `OPERATOR`
-- `FARMASI`
+- `PERAWAT`
 
-`FARMASI` digunakan untuk Farmasi/Perawat.
+`PERAWAT` adalah nama baru role `FARMASI` (migrasi `V22__perawat_role.sql`, forward-only; sesi lama dicabut).
 
 Role `ADMIN` lama akan digabung ke OPERATOR pada tahap implementasi role.
 
@@ -568,7 +568,7 @@ Tidak boleh:
 - Reschedule mission.
 - Cancel mission.
 
-## 8.2 FARMASI/PERAWAT
+## 8.2 PERAWAT
 
 Boleh:
 
@@ -608,15 +608,15 @@ Pengamanan tambahan:
 
 ## 8.4 Mission Assignment
 
-Farmasi memilih pasien melalui card yang datanya berasal dari SIMRS.
+Perawat memilih pasien melalui card yang datanya berasal dari SIMRS.
 
 Setelah memilih pasien:
 
 1. Sistem membuat draft manifest.
 2. Satu pasien mendapatkan satu tray khusus.
 3. Satu tray dapat berisi beberapa obat/requestCodes.
-4. Farmasi meninjau manifest.
-5. Farmasi memilih:
+4. Perawat meninjau manifest.
+5. Perawat memilih:
 
    - Kirim Misi Sekarang.
    - Kirim Misi Terjadwal.
