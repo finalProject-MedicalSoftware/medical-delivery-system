@@ -23,7 +23,8 @@ class SessionManager {
       channels: new Set(),
       isAlive: true,
       identity: null,
-      bearer: !!meta.bearer // UI legacy dengan Bearer valid (syarat subscribe legacy)
+      bearer: !!meta.bearer, // UI legacy dengan Bearer valid (syarat subscribe legacy)
+      proxied: !!meta.proxied // koneksi masuk lewat proxy publik (Cloudflare); SI ROBOT-nya wajib bertoken
     });
   }
 

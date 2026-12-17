@@ -55,6 +55,14 @@ async function handleSI(socket, data) {
       send(socket, { code: 'ERROR', data: { error: 'INVALID_SI', message: 'SI ROBOT wajib robot_id:string' } });
       return;
     }
+    // Robot asli tidak punya identitas perangkat. Lewat proxy publik, siapa pun bisa menyamar jadi robot,
+    // jadi SI ROBOT dari jalur itu wajib membawa ROBOT_SI_TOKEN (isi file ~/nevo_ws_token di robot).
+    if (sessionManager.get(socket)?.proxied &&
+        (!config.ROBOT_SI_TOKEN || typeof data.token !== 'string' || !safeEqual(data.token, config.ROBOT_SI_TOKEN))) {
+      logger.warn(`[Router] SI ROBOT lewat proxy ditolak (token): ${data.robot_id}`);
+      send(socket, { code: 'ERROR', data: { error: 'UNAUTHORIZED', message: 'SI ROBOT lewat jalur publik wajib bertoken' } });
+      return;
+    }
     const registered = await registry.lookup(data.robot_id);
     if (!registered.ok) {
       send(socket, { code: 'ERROR', data: { error: registered.reason } });

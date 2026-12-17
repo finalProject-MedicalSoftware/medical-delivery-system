@@ -305,7 +305,12 @@ async function start() {
     // Koneksi baru -> klien harus resync penuh via read API (kontrak 2.4 poin 3).
     sendBounded(socket, { type: 'SNAPSHOT_REQUIRED', reason: 'CONNECT' });
 
-    sessionManager.attach(socket, { bearer: !!config.WS_AUTH_TOKEN && auth === `Bearer ${config.WS_AUTH_TOKEN}` });
+    // Cloudflare Tunnel / reverse proxy menambah header ini; robot asli (tailnet/LAN langsung) tidak membawanya.
+    const proxied = !!(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']);
+    sessionManager.attach(socket, {
+      bearer: !!config.WS_AUTH_TOKEN && auth === `Bearer ${config.WS_AUTH_TOKEN}`,
+      proxied
+    });
     socket.on('message', (data) => router.handleIncoming(socket, data));
     socket.on('close', () => {
       router.handleDisconnect(socket);

@@ -177,6 +177,8 @@ services:
       TOPIC_DLQ: simrs.delivery.events.dlq
       WS_AUTH_TOKEN: ${WS_AUTH_TOKEN:-}
       INTERNAL_PUBLISH_SECRET: ${INTERNAL_PUBLISH_SECRET:-}
+      # SI ROBOT lewat proxy publik (Cloudflare) wajib bertoken ini; kosong = ditolak. Jalur langsung tidak terpengaruh.
+      ROBOT_SI_TOKEN: ${ROBOT_SI_TOKEN:-}
       # Registry robot + tujuan uplink status misi (GOAL_COMPLETE dll) ada di backend.
       REGISTRY_BACKEND_URL: http://medical-backend:8080
       # Gerak fisik robot (teleop, misi). false = hanya stop. Nyalakan HANYA saat uji robot yang diawasi.

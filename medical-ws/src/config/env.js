@@ -11,6 +11,9 @@ module.exports = {
   // Token auth SI UI (di dalam sesi, bukan di upgrade). Kosong = semua SI UI ditolak.
   // Robot SI tidak butuh token. Juga dipakai Bearer legacy di upgrade (server.js).
   WS_AUTH_TOKEN: process.env.WS_AUTH_TOKEN || '',
+  // SI ROBOT yang datang lewat proxy publik (header cf-connecting-ip / x-forwarded-for) wajib membawa token ini.
+  // Kosong = SI ROBOT lewat proxy selalu ditolak (fail-closed). Jalur langsung (LAN/tailnet) tidak terpengaruh.
+  ROBOT_SI_TOKEN: process.env.ROBOT_SI_TOKEN || '',
   // Secret bridge HTTP backend -> WS (POST /internal/publish). Kosong = endpoint ditolak (401).
   INTERNAL_PUBLISH_SECRET: process.env.INTERNAL_PUBLISH_SECRET || '',
   // Pairing tablet HMI (kontrak robot-ws-tifa.md §3a): file token perangkat (hanya hash) + umur kode 6 digit.

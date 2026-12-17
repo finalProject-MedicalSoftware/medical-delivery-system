@@ -1,0 +1,18 @@
+# Cloudflare Tunnel untuk server produksi. Dipakai HANYA bila disebut eksplisit:
+#   docker compose -p medical-delivery-system -f compose.yaml -f compose.tunnel.yaml --profile apps --profile ws up -d cloudflared
+# Sengaja file terpisah (bukan profile di compose.yaml) agar `--profile "*"` untuk uji lokal tidak ikut menyalakan tunnel.
+#
+# Cara membuat token: Cloudflare Zero Trust > Networks > Tunnels > Create tunnel (Cloudflared) > salin token ke
+# CF_TUNNEL_TOKEN di simrs-dummy/.env (jangan di-commit). Rute (Public hostname) diatur di dashboard Cloudflare;
+# alamat tujuannya memakai nama layanan di jaringan Docker yang sama:
+#   app.<domain>   -> http://dashboard:3000
+#   simrs.<domain> -> http://simrs-web:3000
+#   ws.<domain>    -> http://medical-ws:8081
+# Backend (medical-backend) TIDAK dipublikasikan.
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:?Isi CF_TUNNEL_TOKEN di simrs-dummy/.env}
