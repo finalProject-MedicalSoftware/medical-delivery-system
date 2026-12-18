@@ -265,6 +265,28 @@ function deliverHmiBrief(data) {
 }
 
 /**
+ * ROUTE dari backend (envelope HMI_ROUTE) ke tablet HMI: ruangan tujuan tiap urutan manifest, untuk teks
+ * "Berjalan menuju ruangan X". Hanya kode ruangan (tanpa data pasien). Sama seperti BRIEF: hanya sesi UI hasil pairing,
+ * tidak ke robot maupun Kafka, best effort.
+ */
+function deliverHmiRoute(data) {
+  if (!data || typeof data !== 'object' || typeof data.robot_id !== 'string' || !data.robot_id
+      || !Array.isArray(data.stops) || data.stops.length === 0 || data.stops.length > 24) return { ok: false, reason: 'INVALID_ROUTE' };
+  const stops = [];
+  for (const s of data.stops) {
+    if (!s || !Number.isInteger(s.sequence) || s.sequence < 1 || typeof s.room !== 'string' || !s.room.trim()) return { ok: false, reason: 'INVALID_ROUTE' };
+    stops.push({ sequence: s.sequence, room: s.room.trim().slice(0, 40) });
+  }
+  const frame = { code: 'ROUTE', data: { robot_id: data.robot_id, stops } };
+  let sent = 0;
+  for (const [sock, s] of sessionManager.sessions) {
+    if (s.identity && s.identity.type === 'UI' && s.identity.auth === 'device') { send(sock, frame); sent += 1; }
+  }
+  logger.info(`[Router] ROUTE robot=${data.robot_id} stops=${stops.length} -> ${sent} tablet terpasang`);
+  return { ok: true, sent };
+}
+
+/**
  * Umumkan robot OFFLINE saat socket SI ROBOT terputus. Ini mengisi kontrak
  * join/leave roster agar BFF tidak mempertahankan status READY yang stale.
  * Event ini hanya menyatakan koneksi gateway putus; bukan bukti robot berhenti.
@@ -548,5 +570,5 @@ async function handleIncoming(socket, rawData) {
   }
 }
 
-module.exports = { handleIncoming, handleDisconnect, broadcastPresence, sendError, send, deliverRobotCommand, deliverHmiBrief, pairing,
+module.exports = { handleIncoming, handleDisconnect, broadcastPresence, sendError, send, deliverRobotCommand, deliverHmiBrief, deliverHmiRoute, pairing,
   _internal: { setDeviceRegistry: (r) => { deviceRegistry = r; } } };

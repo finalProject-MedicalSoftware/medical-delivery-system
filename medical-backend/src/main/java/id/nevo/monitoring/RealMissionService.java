@@ -239,6 +239,28 @@ public class RealMissionService {
             postSimrs(id, (String) m.get("request_code"), "PENDING_INTEGRATION", "Robot " + robotId + " mengambil permintaan pengantaran", null);
             postSimrs(id, (String) m.get("request_code"), "IN_TRANSIT", "Robot " + robotId + " dalam perjalanan ke ruang " + m.get("room_code"), null);
         }
+        publishRoute(robotId);
+    }
+
+    /**
+     * ROUTE ke tablet HMI: ruangan tujuan tiap urutan misi yang masih EXECUTING ("Berjalan menuju ruangan X").
+     * Hanya urutan + kode ruangan (tanpa MRN/nama). Best effort: gagal hanya dicatat, status misi tidak berubah.
+     * Dipanggil saat robot mulai dan tiap kali tiba (menyegarkan sisa rute untuk tujuan berikutnya).
+     */
+    void publishRoute(String robotId) {
+        try {
+            List<Map<String, Object>> stops = new ArrayList<>();
+            for (Map<String, Object> r : db.queryForList(
+                    "SELECT manifest_sequence, room_code FROM t_mission WHERE robot_id=? AND status='EXECUTING' AND manifest_sequence IS NOT NULL AND room_code IS NOT NULL ORDER BY manifest_sequence", robotId)) {
+                if (r.get("manifest_sequence") instanceof Number n && r.get("room_code") instanceof String room && !room.isBlank()) {
+                    stops.add(Map.of("sequence", n.intValue(), "room", room));
+                }
+            }
+            if (stops.isEmpty()) return;
+            publisher.publishHmiRoute(Map.of("robot_id", robotId, "stops", stops));
+        } catch (Exception e) {
+            log.warn("ROUTE robot={} gagal: {}", robotId, e.getClass().getSimpleName());
+        }
     }
 
     private void arrived(String robotId, int sequence) {
@@ -254,6 +276,7 @@ public class RealMissionService {
         Integer compartment = m.get("compartment_no") instanceof Number n ? n.intValue() : null;
         postSimrs(id, (String) m.get("request_code"), "ARRIVED_AT_ROOM", "Robot " + robotId + " tiba di ruang " + m.get("room_code") + "; serah-terima oleh manusia.", compartment);
         publishBrief(robotId, sequence, id, (String) m.get("request_code"), compartment);
+        publishRoute(robotId);
     }
 
     /**

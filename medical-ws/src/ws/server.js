@@ -172,6 +172,12 @@ async function handlePublish(req, res) {
     return send(202, { accepted: true, delivered: r.sent });
   }
 
+  if (envelope.type === 'HMI_ROUTE') {
+    const r = router.deliverHmiRoute(envelope.data);
+    if (!r.ok) return send(400, { error: r.reason });
+    return send(202, { accepted: true, delivered: r.sent });
+  }
+
   const result = handleEnvelope(envelope);
   if (!result.ok) return send(400, { error: result.reason });
 

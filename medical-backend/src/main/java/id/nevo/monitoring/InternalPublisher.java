@@ -68,6 +68,11 @@ public class InternalPublisher {
         send("HMI_BRIEF", data, "", "");
     }
 
+    /** ROUTE untuk tablet HMI: ruangan tujuan tiap urutan manifest ("Berjalan menuju ruangan X"). Best effort, tanpa data pasien. */
+    public void publishHmiRoute(Map<String, Object> data) {
+        send("HMI_ROUTE", data, "", "");
+    }
+
     /** Real robot commands need the gateway response before the API can return 202. */
     public void publishCommandChecked(Object data) {
         if (!isConfigured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Gateway belum dikonfigurasi");
