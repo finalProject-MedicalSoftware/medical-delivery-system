@@ -61,7 +61,7 @@ interface AppContextType {
   telemetry: RobotTelemetry;
   robots: RobotTelemetry[];
   robotFrames: {
-    robot_id: string; mode?: string; status?: string; gatewayReceivedAt?: string;
+    robot_id: string; online?: boolean; mode?: string; status?: string; batteryVoltage?: number | null; gatewayReceivedAt?: string;
     position?: { x?: number; y?: number; yaw?: number; gatewayReceivedAt?: string } | null;
   }[];
   selectedRobotId: string;
@@ -410,6 +410,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           else if (env.type === 'SSE_ROSTER' && Array.isArray(env.robots)) {
             setRobotFrames(env.robots);
             env.robots.forEach((r: any) => setBattery(String(r?.robot_id ?? ''), r?.battery));
+          } else if (env.type === 'SSE_ROBOT_STATE' && typeof env.robot?.robot_id === 'string') {
+            setRobotFrames(current => [...current.filter(row => row.robot_id !== env.robot.robot_id), env.robot]);
+          } else if (env.type === 'SSE_RELAY' && env.connected === true && Array.isArray(env.robots)) {
+            setRobotFrames(env.robots);
           } else if (env.type === 'SSE_RELAY' && env.connected === false) {
             setRobotFrames([]);
           }

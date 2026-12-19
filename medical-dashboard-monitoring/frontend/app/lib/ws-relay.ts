@@ -13,7 +13,7 @@ import { randomBytes } from 'crypto';
 import WebSocket from 'ws';
 import { wsBackendUrl, wsAuthToken } from './ws-config.server';
 import { getSession } from './ws-session';
-import { applyBootStatus } from './robot-roster';
+import { applyBootStatus, reportedBatteryVoltage, reportedRobotMode } from './robot-roster';
 
 // ---- channel matching (mirror medical-ws/src/core/channels.js) ----
 export type Channel = { kind: 'all' | 'ward' | 'delivery' | 'robot'; code?: string };
@@ -33,7 +33,9 @@ function matches(item: any, channels: Channel[]): boolean {
 }
 
 // ---- roster cache (dari uplink robot: READY/POSITION/BATTERY/ERROR) ----
-export interface RosterEntry { robot_id: string; lastCode: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; freshness?: 'FRESH' | 'STALE' | 'UNKNOWN'; sessionEpoch?: number; gatewayReceiveSequence?: number; sourceTimestamp?: string | null; gatewayReceivedAt?: string; }
+export interface RosterEntry { robot_id: string; lastCode: string; lastSeen: number; status: string; online?: boolean; mode?: string; position: any; battery: number | null; batteryVoltage?: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; freshness?: 'FRESH' | 'STALE' | 'UNKNOWN'; sessionEpoch?: number; gatewayReceiveSequence?: number; sourceTimestamp?: string | null; gatewayReceivedAt?: string; }
+
+const ROBOT_STATE_CODES = new Set(['ROBOT_PRESENCE', 'READY', 'MODE', 'MAPPING_STATUS', 'POSITION', 'BATTERY']);
 
 // ---- state relay di globalThis ----
 // Next (dev & prod) mem-bundle tiap route terpisah → module instance ws-relay
@@ -76,22 +78,38 @@ function trackRoster(frame: any): boolean {
   if (typeof id !== 'string' || !id) return false;
   const e: RosterEntry = state.roster.get(id) ?? { robot_id: id, lastCode: frame.code, lastSeen: 0, status: 'UNKNOWN', position: null, battery: null };
   const d = frame.data || {};
+  const epoch = d.sessionEpoch;
+  const sequence = d.gatewayReceiveSequence;
+  const validEpoch = Number.isSafeInteger(epoch) && epoch > 0;
+  if (e.sessionEpoch !== undefined && (!validEpoch || epoch < e.sessionEpoch)) return false;
+  if (frame.code !== 'ROBOT_PRESENCE') {
+    if (validEpoch && (!Number.isSafeInteger(sequence) || sequence < 1)) return false;
+    if (e.sessionEpoch === epoch && e.gatewayReceiveSequence !== undefined &&
+        (!Number.isSafeInteger(sequence) || sequence <= e.gatewayReceiveSequence)) return false;
+  }
+  if (validEpoch && epoch !== e.sessionEpoch) {
+    e.sessionEpoch = epoch;
+    e.gatewayReceiveSequence = undefined;
+    e.status = 'UNKNOWN';
+    e.diag = undefined;
+    e.initMessage = undefined;
+    e.mode = undefined;
+    e.batteryVoltage = null;
+    e.online = undefined;
+  }
   if (frame.code === 'ROBOT_PRESENCE') {
     // Presence tidak ikut guard urutan telemetri (tidak membawa sequence); hanya mengatur status tersambung/putus.
     e.lastSeen = Date.now();
-    if (d.online === false) e.status = 'OFFLINE';
+    if (typeof d.online === 'boolean') e.online = d.online;
+    if (d.online === false) {
+      e.status = 'OFFLINE';
+      e.mode = undefined;
+      e.batteryVoltage = null;
+    }
     else if (e.status === 'UNKNOWN' || e.status === 'OFFLINE') e.status = 'CONNECTED';
     state.roster.set(id, e);
     return true;
   }
-  const epoch = d.sessionEpoch;
-  const sequence = d.gatewayReceiveSequence;
-  if (Number.isSafeInteger(epoch) && epoch > 0 &&
-      (!Number.isSafeInteger(sequence) || sequence < 1)) return false;
-  if (e.sessionEpoch !== undefined && (!Number.isSafeInteger(epoch) || epoch < e.sessionEpoch)) return false;
-  if (e.sessionEpoch === epoch && e.gatewayReceiveSequence !== undefined &&
-      (!Number.isSafeInteger(sequence) || sequence <= e.gatewayReceiveSequence)) return false;
-  if (Number.isSafeInteger(epoch) && epoch > 0) e.sessionEpoch = epoch;
   if (Number.isSafeInteger(sequence) && sequence > 0) e.gatewayReceiveSequence = sequence;
   e.lastCode = frame.code;
   e.lastSeen = Date.now();
@@ -99,20 +117,23 @@ function trackRoster(frame: any): boolean {
   e.sourceTimestamp = typeof d.sourceTimestamp === 'string' ? d.sourceTimestamp : null;
   e.gatewayReceivedAt = typeof d.gatewayReceivedAt === 'string' ? d.gatewayReceivedAt : undefined;
   if (frame.code === 'POSITION') e.position = d;
-  if (frame.code === 'BATTERY') e.battery = d.battery_percent ?? d.battery ?? null;
+  if (frame.code === 'BATTERY') {
+    e.battery = d.battery_percent ?? d.battery ?? null;
+    e.batteryVoltage = reportedBatteryVoltage(d.voltage);
+  }
   applyBootStatus(e, frame.code, d);
   // READY robot_api dikirim berkala sejak boot; selama diagnostic belum lolos, status persiapan diutamakan.
   if (frame.code === 'READY' && e.diag !== 'INITIALIZING' && e.diag !== 'FAILED') e.status = d.status === 'OFFLINE' ? 'OFFLINE' :
     d.device_authenticated === true ? (d.status || 'UNKNOWN') :
     // Robot melapor siap tetapi identitas perangkat belum terverifikasi: tampilkan apa adanya, bukan bukti aman gerak.
     d.ready === true ? 'READY_UNVERIFIED' : 'UNKNOWN';
-  if ((frame.code === 'READY' || frame.code === 'MODE') && typeof d.mode === 'string') e.mode = d.mode;
   if (frame.code === 'ERROR' && e.diag !== 'FAILED') e.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
-  if (frame.code === 'POSITION' && typeof d.mode === 'string') e.mode = d.mode;
-  // Kehadiran dari gateway (denyut 15 dtk): robot idle tetap tercatat tersambung; putus = OFFLINE. Bukan bukti siap gerak.
-  if (frame.code === 'ROBOT_PRESENCE') {
-    if (d.online === false) e.status = 'OFFLINE';
-    else if (e.status === 'UNKNOWN' || e.status === 'OFFLINE') e.status = 'CONNECTED';
+  if (frame.code === 'READY' && d.status === 'OFFLINE') {
+    e.online = false;
+    e.mode = undefined;
+    e.batteryVoltage = null;
+  } else if (['READY', 'MODE', 'POSITION', 'MAPPING_STATUS'].includes(frame.code)) {
+    e.mode = reportedRobotMode(d.mode) ?? e.mode;
   }
   // READY hanya dikirim robot saat konek; bila terlewat (relay/dashboard restart), telemetri segar = terhubung.
   if (e.status === 'UNKNOWN' && frame.code !== 'READY' && frame.code !== 'ERROR') e.status = 'CONNECTED';
@@ -124,7 +145,7 @@ export function rosterSnapshot(): RosterEntry[] {
   const now = Date.now();
   return [...state.roster.values()].map((entry) =>
     now - entry.lastSeen >= TELEMETRY_TTL_MS
-      ? { ...entry, freshness: 'STALE' as const, status: 'UNKNOWN' }
+      ? { ...entry, freshness: 'STALE' as const, status: 'UNKNOWN', online: undefined, mode: undefined, batteryVoltage: null }
       : { ...entry }
   ).sort((a, b) => a.robot_id.localeCompare(b.robot_id));
 }
@@ -167,8 +188,13 @@ function connect(): void {
     if (getSession().conn.on !== true) return; // relay OFF -> diamkan subscriber.
     if (item?.code && item.data?.robot_id && !trackRoster(item)) return;
     const text = JSON.stringify(item);
+    const entry = ROBOT_STATE_CODES.has(item?.code) ? state.roster.get(item?.data?.robot_id) : undefined;
+    const summary = entry ? JSON.stringify({ type: 'SSE_ROBOT_STATE', robot: entry }) : null;
     for (const sub of state.subs.values()) {
-      if (matches(item, sub.channels)) sub.send(text);
+      if (matches(item, sub.channels)) {
+        sub.send(text);
+        if (summary) sub.send(summary);
+      }
     }
   });
 

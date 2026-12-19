@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * Workspace pemetaan melalui gateway WS (protokol TIFA) dan BFF:
+ * Informasi dan teleop robot melalui gateway WS (protokol TIFA) dan BFF:
  * - roster robot dari SSE /api/ws/stream (burst SSE_ROSTER + frame READY/POSITION/BATTERY/ERROR),
  * - teleop hold (tombol + WASD) gaya TIFA: level kecepatan, ramp naik, kirim ulang tiap 150 ms selama ditahan,
  *   ramp turun saat dilepas → POST /api/ws/command {code:'TELEOP',data:{linear,angular}} (fraksi batas gateway),
@@ -14,11 +14,11 @@ import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import { useLanguage } from '../components/LanguageProvider';
 import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, ArrowUpLeft, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Square } from 'lucide-react';
 import { useApp } from '../components/AppShell';
-import { countOnlineRobots, applyBootStatus } from '../lib/robot-roster';
+import { countOnlineRobots, applyBootStatus, formatBatteryVoltage, reportedBatteryVoltage, reportedRobotMode } from '../lib/robot-roster';
 import { csrfHeaders } from '../lib/csrf';
 import MappingPanel from './MappingPanel';
 
-type RosterEntry = { robot_id: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; initSince?: number };
+type RosterEntry = { robot_id: string; lastSeen: number; status: string; mode?: string; position: any; batteryVoltage?: number | null; sessionEpoch?: number; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; initSince?: number };
 type Vec = { linear: number; angular: number };
 
 // Pola TIFA TeleopDpad: ramp naik/turun, kirim ulang selama ditahan (twist_mux robot timeout 0.5 s).
@@ -33,26 +33,29 @@ function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
   const id = f?.data?.robot_id;
   if (typeof id !== 'string' || !id) return list;
   const old = list.find((x) => x.robot_id === id);
+  const d = f.data || {};
+  const differentSession = Number.isSafeInteger(d.sessionEpoch) && old?.sessionEpoch !== d.sessionEpoch;
+  const previousMode = differentSession ? undefined : old?.mode;
   const next: RosterEntry = {
     robot_id: id,
     lastSeen: Date.now(),
     status: old?.status || 'UNKNOWN',
-    mode: old?.mode,
+    mode: previousMode,
     position: old?.position ?? null,
-    battery: old?.battery ?? null,
+    batteryVoltage: differentSession ? null : old?.batteryVoltage,
+    sessionEpoch: Number.isSafeInteger(d.sessionEpoch) ? d.sessionEpoch : old?.sessionEpoch,
     diag: old?.diag,
     initMessage: old?.initMessage,
     initSince: old?.initSince,
   };
-  const d = f.data || {};
   if (f.code === 'POSITION') next.position = d;
-  if (f.code === 'BATTERY') next.battery = d.battery_percent ?? d.battery ?? null;
+  if (f.code === 'BATTERY') next.batteryVoltage = reportedBatteryVoltage(d.voltage);
   applyBootStatus(next, f.code, d);
   if (next.diag === 'INITIALIZING' && !next.initSince) next.initSince = Date.now();
   if (next.diag !== 'INITIALIZING') next.initSince = undefined;
   if (f.code === 'READY' && next.diag !== 'INITIALIZING' && next.diag !== 'FAILED') next.status = d.status === 'OFFLINE' ? 'OFFLINE' :
     d.device_authenticated === true ? (d.status || 'UNKNOWN') : d.ready === true ? 'READY_UNVERIFIED' : 'UNKNOWN';
-  if ((f.code === 'MAPPING_STATUS' || f.code === 'POSITION') && typeof d.mode === 'string') next.mode = d.mode;
+  if (['MAPPING_STATUS', 'POSITION', 'READY', 'MODE'].includes(f.code)) next.mode = reportedRobotMode(d.mode) ?? previousMode;
   // Kehadiran dari gateway (mirror trackRoster): idle tetap tersambung; putus = OFFLINE.
   if (f.code === 'ROBOT_PRESENCE') {
     if (d.online === false) next.status = 'OFFLINE';
@@ -60,9 +63,11 @@ function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
   }
   // READY hanya dikirim robot saat konek; bila terlewat (mis. dashboard restart), telemetri segar = terhubung.
   if (next.status === 'UNKNOWN' && f.code !== 'READY' && f.code !== 'ERROR') next.status = 'CONNECTED';
-  if (f.code === 'READY' && typeof d.mode === 'string') next.mode = d.mode;
-  if (f.code === 'MODE' && typeof d.mode === 'string') next.mode = d.mode;
   if (f.code === 'ERROR' && next.diag !== 'FAILED') next.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
+  if (next.status === 'OFFLINE') {
+    next.mode = undefined;
+    next.batteryVoltage = null;
+  }
   return [...list.filter((x) => x.robot_id !== id), next].sort((a, b) => a.robot_id.localeCompare(b.robot_id));
 }
 
@@ -154,7 +159,7 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
   // Gateway belum punya kredensial perangkat, jadi gerak hanya dibuka eksplisit lewat ALLOW_ROBOT_MOTION
   // (uji robot fisik yang diawasi). Teleop teknis hanya OPERATOR (baseline peran §8). Robot TIFA menerima
   // TELEOP tanpa syarat mode, jadi bukti status/mode tidak diminta saat dibuka.
-  const canMove = motionAllowed && connected && !!target && user?.role?.toUpperCase() === 'OPERATOR';
+  const canMove = motionAllowed && connected && !!target && target.status !== 'OFFLINE' && user?.role?.toUpperCase() === 'OPERATOR';
   // Di halaman Peta teleop hanya ada saat robot dalam mode mapping; di /robots selalu ada.
   const teleopOn = !mapping || /^mapping$/i.test(String(target?.mode ?? ''));
   const canTeleop = canMove && teleopOn;
@@ -300,7 +305,6 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
         ? 'status-danger'
         : 'status-warning';
 
-  const avgBattery = roster.reduce((sum, r) => sum + Number(r.battery ?? 0), 0) / Math.max(roster.length, 1);
   const onlineCount = countOnlineRobots(connected, roster);
   const pos = target?.position && Number.isFinite(Number(target.position?.x)) ? target.position : null;
 
@@ -331,9 +335,9 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
   return (
     <div className={mapping ? 'robot-mapping-workspace space-y-4' : 'robots-page space-y-5'}>
       {!mapping && <PageHeading title={t.title} description={t.subtitle} actions={<span className={`status-pill ${statusClass(target?.status || '')}`}>{target?.mode ? `${target.mode} · ` : ''}{target?.status || dict.common.unknown}</span>} />}
-      {!mapping && <nav aria-label="Halaman teknis robot" className="flex flex-wrap gap-3 text-sm">
-        <Link href="/robots/registry" className="text-accent hover:underline">Registri Robot</Link>
-        <Link href="/tracking" className="text-accent hover:underline">Status teknis robot</Link>
+      {!mapping && <nav aria-label={language === 'id' ? 'Halaman robot' : 'Robot pages'} className="flex flex-wrap gap-3 text-sm">
+        <Link href="/robots/registry" className="text-accent hover:underline">{language === 'id' ? 'Daftar Robot' : 'Robot Registry'}</Link>
+        <Link href="/tracking" className="text-accent hover:underline">{language === 'id' ? 'Posisi robot' : 'Robot tracking'}</Link>
       </nav>}
       <section className={`glass-panel robots-workspace p-4 md:p-5 ${mapping ? 'is-mapping' : ''}`}>
         {mapping && <h2 className="section-title">Mapping robot dan penandaan titik</h2>}
@@ -373,18 +377,8 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
         )}
         <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
           <div className="bg-elevated rounded-xl p-3 border border-border-base">
-            <dt className="txt-sec text-xs">{t.fleetAvgBattery}</dt>
-            <dd className="font-mono txt-main mt-1">{target?.battery != null ? `${target.battery}%` : '—'}</dd>
-            {target?.battery != null && (
-              <dd className="mt-2">
-                <div className="battery-track" role="meter" aria-valuenow={Math.round(target.battery)} aria-valuemin={0} aria-valuemax={100} aria-label={t.fleetAvgBattery}>
-                  <div
-                    className={`battery-fill ${target.battery <= 20 ? 'low' : target.battery <= 40 ? 'mid' : ''}`}
-                    style={{ width: `${Math.min(100, Math.max(0, target.battery))}%` }}
-                  />
-                </div>
-              </dd>
-            )}
+            <dt className="txt-sec text-xs">{language === 'id' ? 'Voltase baterai' : 'Battery voltage'}</dt>
+            <dd className="font-mono txt-main mt-1">{formatBatteryVoltage(target?.batteryVoltage, locale)}</dd>
           </div>
           <div className="bg-elevated rounded-xl p-3 border border-border-base">
             <dt className="txt-sec text-xs">{dict.header.pose}</dt>
@@ -437,7 +431,6 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
         {[
           { label: t.fleetTotal, value: String(roster.length), cls: 'txt-main' },
           { label: t.fleetOnline, value: String(onlineCount), cls: 'text-success' },
-          { label: t.fleetAvgBattery, value: `${avgBattery.toFixed(0)}%`, cls: roster.some((r) => (r.battery ?? 100) <= 20) ? 'text-error' : 'txt-main' },
         ].map((kpi) => (
           <div key={kpi.label} className="glass-panel p-3">
             <p className="text-xs txt-sec">{kpi.label}</p>
@@ -455,7 +448,7 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
               <span className="font-mono text-sm txt-main shrink-0">{r.robot_id}</span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <span className="font-mono text-xs txt-sec">{r.battery != null ? `${r.battery}%` : '—'}</span>
+              <span className="font-mono text-xs txt-sec">{formatBatteryVoltage(r.batteryVoltage, locale)}</span>
               <span className={`status-pill ${statusClass(r.status)}`}>{r.status}</span>
             </div>
           </div>
