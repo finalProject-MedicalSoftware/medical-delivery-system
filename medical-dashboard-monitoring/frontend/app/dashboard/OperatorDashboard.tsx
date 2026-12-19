@@ -7,6 +7,7 @@ import { useApp } from '../components/AppShell';
 import { RobotArtwork } from '../components/NevoUI';
 import { useLanguage } from '../components/LanguageProvider';
 import { missionStatusLabel } from '../lib/mission-status';
+import { formatBatteryVoltage, reportedRobotMode } from '../lib/robot-roster';
 
 type Mission = {
   id: string;
@@ -93,7 +94,8 @@ export default function OperatorDashboard({ picker }: { picker: ReactNode }) {
 
   const robot = robots.find(({ robotId }) => robotId === selectedRobotId);
   const frame = robotFrames.find(({ robot_id }) => robot_id === selectedRobotId);
-  const connection = backendConnected && !robot?.simulated ? robot?.connectionStatus : undefined;
+  const connection = frame?.online === true ? 'ONLINE' : frame?.online === false ? 'OFFLINE' :
+    backendConnected && !robot?.simulated ? robot?.connectionStatus : undefined;
   const selectedMissions = (missions ?? []).filter(m => selectedRobotId && m.robotId === selectedRobotId && m.missionSource !== 'RETURN_HOME');
   const active = selectedMissions.find(m => m.status === 'EXECUTING') ?? selectedMissions.find(m => ACTIVE.has(m.status));
   const navigating = active?.status === 'EXECUTING';
@@ -107,8 +109,8 @@ export default function OperatorDashboard({ picker }: { picker: ReactNode }) {
     ...(selectedMissions.some(m => m.approvalConflict && ACTIVE.has(m.status)) ? [t('Persetujuan obat perlu ditinjau Perawat', 'Medication approval needs nurse review')] : []),
   ];
   const dataMessage = loadError ? t('Data misi belum dapat diperbarui.', 'Mission data could not be refreshed.') : !missions ? t('Memuat data misi…', 'Loading missions…') : !selectedRobotId ? t('Pilih robot untuk melihat data misi.', 'Select a robot to view its missions.') : '';
-  const batteryKnown = (connection === 'ONLINE' || (backendConnected && robot?.simulated && robot.telemetryAvailable))
-    && (robot?.batteryKnown || robot?.telemetryAvailable) && Number.isFinite(robot?.battery);
+  const mode = connection === 'ONLINE' ? reportedRobotMode(frame?.mode) :
+    robot?.simulated && backendConnected ? reportedRobotMode(robot.mode) : undefined;
 
   return <div className="operator-dashboard">
     <header className="operator-title">
@@ -123,8 +125,8 @@ export default function OperatorDashboard({ picker }: { picker: ReactNode }) {
             {picker}
             <dl>
               <div><dt>{t('Koneksi gateway', 'Gateway connection')}</dt><dd className={connection === 'ONLINE' ? 'operator-online' : undefined}>{robot?.simulated ? t('Simulasi', 'Simulation') : connection === 'ONLINE' ? t('Terhubung', 'Connected') : connection === 'OFFLINE' ? t('Terputus', 'Disconnected') : t('Belum diketahui', 'Unknown')}</dd></div>
-              <div><dt>{t('Baterai', 'Battery')}</dt><dd>{robot && batteryKnown ? `${robot.battery.toLocaleString(locale, { maximumFractionDigits: 1 })}%` : '—'}</dd></div>
-              <div><dt>Mode</dt><dd>{connection === 'ONLINE' ? frame?.mode || '—' : robot?.simulated && backendConnected ? robot.mode : '—'}</dd></div>
+              <div><dt>{t('Voltase baterai', 'Battery voltage')}</dt><dd>{formatBatteryVoltage(connection === 'ONLINE' && !robot?.simulated ? frame?.batteryVoltage : null, locale)}</dd></div>
+              <div><dt>Mode</dt><dd>{mode || t('Belum diketahui', 'Unknown')}</dd></div>
               <div><dt>{t('Frame terakhir', 'Last frame')}</dt><dd>{Number.isFinite(frameTime) ? <time dateTime={frame?.gatewayReceivedAt}>{time.format(frameTime)}</time> : '—'}</dd></div>
             </dl>
           </div>

@@ -4,6 +4,20 @@ export function countOnlineRobots(connected: boolean, robots: ReadonlyArray<{ st
   return robots.filter((robot) => ['ONLINE', 'READY', 'READY_UNVERIFIED', 'CONNECTED', 'INITIALIZING', 'IDLE', 'CHARGING'].includes(robot.status)).length;
 }
 
+export function reportedRobotMode(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const mode = value.trim().toUpperCase();
+  return mode && mode !== 'OFFLINE' && mode !== 'UNKNOWN' ? mode : undefined;
+}
+
+export function reportedBatteryVoltage(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function formatBatteryVoltage(voltage: number | null | undefined, locale: string): string {
+  return voltage == null ? '—' : `${voltage.toLocaleString(locale, { maximumFractionDigits: 3 })} V`;
+}
+
 /**
  * Status boot dari nevo_diagnostic_node (lewat /nevo/ws_out):
  *   INIT {status:"INITIALIZING", init_message} → persiapan (grace period + cek topik),

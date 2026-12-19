@@ -4,15 +4,17 @@ import React, { useState, useEffect } from 'react';
 import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
+import { formatBatteryVoltage } from '../lib/robot-roster';
 import MapViewer, { MapMetadata, WaypointItem } from '../maps/MapViewer';
 import {
   Activity, Radio, AlertTriangle, Terminal, Wifi, Navigation,
 } from 'lucide-react';
 
 export default function TrackingPage() {
-  const { telemetry, request, wsConnected, missionEvents, selectedRobotConnected, selectedRobotHasTelemetry } = useApp();
-  const { dict } = useLanguage();
+  const { telemetry, request, wsConnected, missionEvents, selectedRobotConnected, selectedRobotHasTelemetry, selectedRobotId, robotFrames } = useApp();
+  const { dict, language } = useLanguage();
   const t = dict.tracking;
+  const voltage = robotFrames.find(entry => entry.robot_id === selectedRobotId)?.batteryVoltage;
 
   const [activeMap, setActiveMap] = useState<MapMetadata | null>(null);
   const [waypoints, setWaypoints] = useState<WaypointItem[]>([]);
@@ -115,20 +117,12 @@ export default function TrackingPage() {
                 <span className="txt-sec">{dict.common.mode}:</span>
                 <strong className="txt-main">{telemetry.mode}</strong>
               </div>
-              <div>
-                <div className="flex justify-between mb-1.5">
-                  <span className="txt-sec">{t.battery}:</span>
-                  <strong className="font-mono txt-main">{telemetry.battery.toFixed(1)}%</strong>
-                </div>
-                <div className="battery-track" role="meter" aria-valuenow={Math.round(telemetry.battery)} aria-valuemin={0} aria-valuemax={100} aria-label={t.battery}>
-                  <div
-                    className={`battery-fill ${telemetry.battery <= 20 ? 'low' : telemetry.battery <= 40 ? 'mid' : ''}`}
-                    style={{ width: `${Math.min(100, Math.max(0, telemetry.battery))}%` }}
-                  />
-                </div>
-              </div>
             </div>
             </> : <p className="p-6 txt-sec text-sm text-center">{dict.common.noData}</p>}
+          <div className="flex justify-between gap-2 py-2">
+            <span className="txt-sec">{language === 'id' ? 'Voltase baterai' : 'Battery voltage'}</span>
+            <strong className="font-mono txt-main">{formatBatteryVoltage(telemetry.simulated ? null : voltage, language === 'id' ? 'id-ID' : 'en-US')}</strong>
+          </div>
           {/* Event console */}
           <div className="tracking-events pt-5 space-y-3 flex flex-col min-h-[220px]">
             <div className="flex items-center justify-between pb-2 border-b border-base">
