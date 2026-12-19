@@ -25,6 +25,8 @@ export interface RobotTelemetry {
   status: string; // IDLE, NAVIGATING, CHARGING, ERROR
   mode: string;
   battery: number;
+  /** true bila persen baterai berasal dari frame BATTERY robot fisik (bukan nilai bawaan). */
+  batteryKnown?: boolean;
   pose: { x: number; y: number; yaw: number };
   speed: number;
   activeMissionId: string | null;
@@ -259,7 +261,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       const offlineFallback = { ...defaultTelemetry, robotId: String(robot?.robotId ?? robot?.robot_id ?? ''), name: String(robot?.name ?? robot?.robotId ?? 'NEVO'), status: 'OFFLINE', mode: 'UNKNOWN', battery: 0, simulated: false };
       return normalizeRobot(robot, offlineFallback);
     }).filter((robot) => robot.robotId);
-    setRobots(normalized);
+    // Daftar backend tidak membawa baterai robot fisik: pertahankan nilai dari frame BATTERY yang sudah diterima.
+    setRobots((current) => normalized.map((r) => {
+      const old = current.find((x) => x.robotId === r.robotId);
+      return old?.batteryKnown ? { ...r, battery: old.battery, batteryKnown: true } : r;
+    }));
     setSelectedRobotId((current) => {
       const saved = current || localStorage.getItem('nevo_selected_robot_id') || '';
       return normalized.some((robot) => robot.robotId === saved) ? saved : (normalized[0]?.robotId ?? '');
@@ -387,6 +393,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       es.onmessage = (event) => {
         try {
           const env = JSON.parse(event.data);
+          // Robot fisik mengirim frame mentah {code:'BATTERY'} (bukan envelope TELEMETRY simulator) dan roster SSE berisi baterai terakhir.
+          const setBattery = (id: string, pct: unknown) => {
+            const n = Number(pct);
+            if (!id || pct == null || !Number.isFinite(n)) return;
+            setRobots((current) => current.map((robot) => robot.robotId === id ? { ...robot, battery: n, batteryKnown: true } : robot));
+          };
+          if (env.code === 'BATTERY' && env.data) setBattery(String(env.data.robot_id ?? ''), env.data.battery_percent ?? env.data.battery);
+          else if (env.type === 'SSE_ROSTER' && Array.isArray(env.robots)) env.robots.forEach((r: any) => setBattery(String(r?.robot_id ?? ''), r?.battery));
           if (env.type === 'TELEMETRY' && env.data) {
             const robotId = String(env.data.robotId ?? env.data.robot_id ?? '');
             if (robotId) setRobots((current) => {

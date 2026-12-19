@@ -3,9 +3,13 @@ import { simrsUrl } from '../../../lib/ws-config.server';
 export const dynamic = 'force-dynamic';
 async function forward(req:NextRequest,ctx:{params:Promise<{path:string[]}>}){
  const {path}=await ctx.params;
+ // Endpoint perangkat (robot/tablet) di backend sengaja tanpa login; jangan bisa dijangkau lewat domain publik dashboard.
+ if(/^(robot-maps\/upload|hmi\/device|voice\/device)(\/|$)/i.test(path.join('/'))) return NextResponse.json({error:'Not found'},{status:404});
  const parts=path.map(encodeURIComponent).join('/');
  const url=`${simrsUrl()}/api/v1/${parts}${req.nextUrl.search}`;
  const headers=new Headers();
+ const proto=req.headers.get('x-forwarded-proto');
+ if(proto) headers.set('x-forwarded-proto', proto);
  const cookie=req.headers.get('cookie');
  if(cookie) headers.set('cookie', cookie);
  const authorization=req.headers.get('authorization');

@@ -83,6 +83,8 @@ function startHeartbeat() {
     });
   }, config.PING_INTERVAL_MS);
   interval.unref();
+  // Kehadiran robot untuk dashboard/tablet; interval jauh di bawah TTL telemetri relay (45 dtk).
+  setInterval(() => router.broadcastPresence(), 15_000).unref();
 }
 
 function clearAlive(socket) {
@@ -166,6 +168,12 @@ async function handlePublish(req, res) {
 
   if (envelope.type === 'HMI_BRIEF') {
     const r = router.deliverHmiBrief(envelope.data);
+    if (!r.ok) return send(400, { error: r.reason });
+    return send(202, { accepted: true, delivered: r.sent });
+  }
+
+  if (envelope.type === 'HMI_ROUTE') {
+    const r = router.deliverHmiRoute(envelope.data);
     if (!r.ok) return send(400, { error: r.reason });
     return send(202, { accepted: true, delivered: r.sent });
   }
@@ -303,7 +311,12 @@ async function start() {
     // Koneksi baru -> klien harus resync penuh via read API (kontrak 2.4 poin 3).
     sendBounded(socket, { type: 'SNAPSHOT_REQUIRED', reason: 'CONNECT' });
 
-    sessionManager.attach(socket, { bearer: !!config.WS_AUTH_TOKEN && auth === `Bearer ${config.WS_AUTH_TOKEN}` });
+    // Cloudflare Tunnel / reverse proxy menambah header ini; robot asli (tailnet/LAN langsung) tidak membawanya.
+    const proxied = !!(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']);
+    sessionManager.attach(socket, {
+      bearer: !!config.WS_AUTH_TOKEN && auth === `Bearer ${config.WS_AUTH_TOKEN}`,
+      proxied
+    });
     socket.on('message', (data) => router.handleIncoming(socket, data));
     socket.on('close', () => {
       router.handleDisconnect(socket);

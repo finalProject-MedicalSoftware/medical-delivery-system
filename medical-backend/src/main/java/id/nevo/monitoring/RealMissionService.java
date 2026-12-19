@@ -52,6 +52,13 @@ public class RealMissionService {
     @Value("${nevo.robot.compartments-per-tray:6}")
     private int compartmentsPerTray = 6;
 
+    /**
+     * Robot berputar 180° di tujuan tanpa mengubah kode navigasi: tiap stop k dikirim sebagai dua goal,
+     * 2k-1 (datang, menghadap depan) dan 2k (posisi sama, yaw + π). Matikan lewat ROBOT_TURN_AT_DESTINATION=false.
+     */
+    @Value("${nevo.robot.turn-at-destination:false}")
+    private boolean turnAtDestination;
+
     private final JdbcTemplate db;
     private final InternalPublisher publisher;
     private final SimrsClientService simrs;
@@ -123,6 +130,12 @@ public class RealMissionService {
             dest.put("y", ((Number) wp.get("y")).doubleValue());
             dest.put("yaw", ((Number) wp.get("yaw")).doubleValue());
             trayTasks.add(Map.of("tray", s.compartmentNo() == null ? 0 : s.compartmentNo(), "dest", dest, "goalId", i + 1));
+            if (turnAtDestination) {
+                double yaw = (double) dest.get("yaw") + Math.PI;
+                Map<String, Object> turned = new LinkedHashMap<>(dest);
+                turned.put("yaw", Math.atan2(Math.sin(yaw), Math.cos(yaw)));
+                trayTasks.add(Map.of("tray", s.compartmentNo() == null ? 0 : s.compartmentNo(), "dest", turned, "goalId", i + 1));
+            }
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("missionId", missionId);
             m.put("robotId", robotId);
@@ -167,7 +180,11 @@ public class RealMissionService {
             }
             case "GOAL_COMPLETE" -> {
                 Object seq = data.get("sequence");
-                if (seq instanceof Number n && n.intValue() >= 1) arrived(robotId, n.intValue());
+                if (seq instanceof Number n && n.intValue() >= 1) {
+                    if (!turnAtDestination) arrived(robotId, n.intValue());
+                    else if (n.intValue() % 2 == 1) arrived(robotId, (n.intValue() + 1) / 2);
+                    else log.info("GOAL_COMPLETE seq={} robot={}: selesai berputar", n, robotId); // bukan pengantaran baru
+                }
             }
             case "ERROR" -> {
                 String msg = Objects.toString(data.get("error_message"), "");
@@ -177,8 +194,10 @@ public class RealMissionService {
             case "ROBOT_STUCK" -> note(robotId, "Robot tersangkut: " + data.get("reason"));
             case "PICKUP_CONFIRM" -> {
                 Object seq = data.get("sequence");
-                if (seq instanceof Number n) pickup(robotId, n.intValue(), !Boolean.FALSE.equals(data.get("collected")),
-                        Objects.toString(data.get("method"), "UNKNOWN"));
+                // Mode putar: seq ganjil hanya menyuruh robot berputar, bukan bukti obat diambil.
+                if (seq instanceof Number n && (!turnAtDestination || n.intValue() % 2 == 0))
+                    pickup(robotId, turnAtDestination ? n.intValue() / 2 : n.intValue(),
+                            !Boolean.FALSE.equals(data.get("collected")), Objects.toString(data.get("method"), "UNKNOWN"));
             }
             default -> { }
         }
@@ -195,6 +214,19 @@ public class RealMissionService {
         }
     }
 
+    /** Perawat membatalkan satu misi aktif (mode real). Mengembalikan robot_id; null bila misi tidak ada/tidak aktif. */
+    public String cancelMission(UUID missionId, String userName) {
+        List<Map<String, Object>> rows = db.queryForList(
+                "SELECT id, robot_id, request_code, room_code FROM t_mission WHERE id=? AND status IN " + ACTIVE, missionId);
+        if (rows.isEmpty()) return null;
+        Map<String, Object> m = rows.get(0);
+        if (db.update("UPDATE t_mission SET status='CANCELLED', updated_at=now() WHERE id=? AND status IN " + ACTIVE, missionId) == 0) return null;
+        event(missionId, "CANCELLED", "OPERATOR", "Misi dibatalkan oleh " + userName);
+        broadcast(m, "CANCELLED", "Misi dibatalkan oleh perawat");
+        postSimrs(missionId, (String) m.get("request_code"), "CANCELLED", "Misi pengantaran dibatalkan oleh " + userName, null);
+        return (String) m.get("robot_id");
+    }
+
     private void started(String robotId) {
         for (Map<String, Object> m : activeMissions(robotId, "('BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED')")) {
             UUID id = (UUID) m.get("id");
@@ -203,7 +235,31 @@ public class RealMissionService {
             db.update("UPDATE t_mission SET status='EXECUTING', updated_at=now() WHERE id=?", id);
             event(id, "EXECUTING", "ROBOT", "Robot memulai navigasi");
             broadcast(m, "EXECUTING", "Robot memulai perjalanan");
+            // SIMRS menolak IN_TRANSIT dari DELIVERY_REQUESTED; kalau sudah PENDING_INTEGRATION, 422 pertama ini tidak berdampak.
+            postSimrs(id, (String) m.get("request_code"), "PENDING_INTEGRATION", "Robot " + robotId + " mengambil permintaan pengantaran", null);
             postSimrs(id, (String) m.get("request_code"), "IN_TRANSIT", "Robot " + robotId + " dalam perjalanan ke ruang " + m.get("room_code"), null);
+        }
+        publishRoute(robotId);
+    }
+
+    /**
+     * ROUTE ke tablet HMI: ruangan tujuan tiap urutan misi yang masih EXECUTING ("Berjalan menuju ruangan X").
+     * Hanya urutan + kode ruangan (tanpa MRN/nama). Best effort: gagal hanya dicatat, status misi tidak berubah.
+     * Dipanggil saat robot mulai dan tiap kali tiba (menyegarkan sisa rute untuk tujuan berikutnya).
+     */
+    void publishRoute(String robotId) {
+        try {
+            List<Map<String, Object>> stops = new ArrayList<>();
+            for (Map<String, Object> r : db.queryForList(
+                    "SELECT manifest_sequence, room_code FROM t_mission WHERE robot_id=? AND status='EXECUTING' AND manifest_sequence IS NOT NULL AND room_code IS NOT NULL ORDER BY manifest_sequence", robotId)) {
+                if (r.get("manifest_sequence") instanceof Number n && r.get("room_code") instanceof String room && !room.isBlank()) {
+                    stops.add(Map.of("sequence", n.intValue(), "room", room));
+                }
+            }
+            if (stops.isEmpty()) return;
+            publisher.publishHmiRoute(Map.of("robot_id", robotId, "stops", stops));
+        } catch (Exception e) {
+            log.warn("ROUTE robot={} gagal: {}", robotId, e.getClass().getSimpleName());
         }
     }
 
@@ -220,6 +276,7 @@ public class RealMissionService {
         Integer compartment = m.get("compartment_no") instanceof Number n ? n.intValue() : null;
         postSimrs(id, (String) m.get("request_code"), "ARRIVED_AT_ROOM", "Robot " + robotId + " tiba di ruang " + m.get("room_code") + "; serah-terima oleh manusia.", compartment);
         publishBrief(robotId, sequence, id, (String) m.get("request_code"), compartment);
+        publishRoute(robotId);
     }
 
     /**
@@ -246,6 +303,7 @@ public class RealMissionService {
             data.put("robot_id", robotId);
             data.put("sequence", sequence);
             data.put("items", items);
+            if (turnAtDestination) data.put("rotateSequence", sequence * 2);
             if (hmi != null && hmi.path("patient").isObject()) data.put("patient", JSON.convertValue(hmi.path("patient"), Map.class));
             if (hmi != null && hmi.path("scheduleUrl").isTextual()) data.put("scheduleUrl", hmi.path("scheduleUrl").asText());
             if (compartment != null && compartment >= 0 && compartmentsPerTray > 0) {
@@ -324,6 +382,34 @@ public class RealMissionService {
     }
 
     /** "x,y,yaw" (meter,meter,radian) -> peta; kosong/rusak -> null (robot tidak diperintah pulang otomatis). */
+    /** robotId -> {waktu mulai (ms), jumlah percobaan}; lihat armHomeRelease. */
+    private final java.util.concurrent.ConcurrentHashMap<String, long[]> homeRelease = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Robot yang tiba lewat MOVE HOMEBASE tunggal berhenti PAUSED menunggu PICKUP_CONFIRM(-1) dan flag move-tunggalnya tidak bersih,
+     * sehingga misi berikutnya kacau dan tidak pulang sendiri di akhir. Robot mengabaikan PICKUP_CONFIRM bila tidak PAUSED, jadi
+     * kirim berkala sampai ~5 menit; berhenti begitu ada misi baru agar tidak pernah menjadi konfirmasi pengambilan palsu.
+     */
+    public void armHomeRelease(String robotId) { homeRelease.put(robotId, new long[]{System.currentTimeMillis(), 0}); }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 8000)
+    void releaseAtHome() {
+        for (Map.Entry<String, long[]> e : homeRelease.entrySet()) {
+            String robotId = e.getKey();
+            long[] st = e.getValue();
+            Integer newer = db.queryForObject("SELECT count(*) FROM t_mission WHERE robot_id=? AND (status IN " + ACTIVE +
+                    " OR created_at > to_timestamp(?/1000.0))", Integer.class, robotId, st[0]);
+            if ((newer != null && newer > 0) || ++st[1] > 40) { homeRelease.remove(robotId); continue; }
+            try {
+                publisher.publishCommandChecked(Map.of("commandId", UUID.randomUUID(), "robotId", robotId, "command", "CMD_PICKUP_CONFIRM",
+                        "issuedBy", "SYSTEM_HOME_RELEASE", "params", Map.of("sequence", -1)));
+            } catch (RuntimeException ex) { /* robot/gateway belum siap: coba lagi di tick berikut */ }
+        }
+    }
+
+    /** Pose homebase dari NEVO_HOME_BASE ("x,y,yaw" frame map); null bila belum dikonfigurasi. */
+    public Map<String, Object> homeBasePose() { return parseHomeBase(homeBase); }
+
     static Map<String, Object> parseHomeBase(String raw) {
         if (raw == null || raw.isBlank()) return null;
         String[] p = raw.split(",");

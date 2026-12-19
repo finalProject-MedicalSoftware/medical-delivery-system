@@ -317,6 +317,15 @@ Semua perubahan **aditif**; klien lama yang mengabaikan field baru tetap jalan.
   (`router.deliverHmiBrief`) meneruskannya sebagai frame `BRIEF` **hanya ke sesi UI hasil pairing** (`auth=device`);
   relay dashboard (token bersama) tidak menerima. Tidak ke robot, tidak ke Kafka. Best effort: gagal tidak mengubah
   status misi.
+- **`ROUTE` (2026-12-18, aditif, permintaan dosen "Berjalan menuju ruangan X"):** backend (`RealMissionService.publishRoute`,
+  dipanggil saat ACK OP dan tiap `GOAL_COMPLETE`) mengirim `POST /internal/publish`
+  `{type:"HMI_ROUTE", data:{robot_id, stops:[{sequence, room}]}}` untuk misi robot yang masih `EXECUTING`
+  (`sequence` = `manifest_sequence` = nomor `GOAL_COMPLETE`, `room` = `room_code`). Gateway (`router.deliverHmiRoute`)
+  memvalidasi (maks 24 tujuan, `room` ≤ 40 karakter) lalu meneruskan frame `ROUTE` **hanya ke sesi UI hasil pairing**;
+  tidak ke robot/Kafka, best effort. Tanpa data pasien (layar koridor dilihat siapa saja). HMI menyimpan `route`, membuangnya
+  saat ACK OP baru dan saat IDLE/SLEEPING/BOOTING/MAPPING/EMERGENCY_STOP, dan hanya menampilkan kartu "Berjalan menuju
+  ruangan <room>" saat state `MOVING` untuk tujuan pertama yang `sequence`-nya > tujuan terakhir yang sudah tiba.
+  Tanpa `ROUTE` (backend lama/robot simulasi) kartu tidak muncul; HMI tidak menebak ruangan.
 - `scheduleUrl` membuka halaman publik `/jadwal/<code>`. Token HMAC berprefiks
   `jadwal:` dan berumur `SCHEDULE_TOKEN_TTL_SECONDS` (default 259200 = 3 hari).
   Halaman hanya menampilkan inisial, alergi, dan jadwal (tanpa nama/MRN).

@@ -132,6 +132,9 @@ cd medical-hmi && npm install && npm run dev
 Panduan lengkap (isi `.env`, daftarkan robot `TFRB5`, variabel, masalah umum):
 [docs/untuk-rekan/MENJALANKAN-FAKE-ROBOT.md](docs/untuk-rekan/MENJALANKAN-FAKE-ROBOT.md).
 
+Robot asli (Raspberry Pi) + tablet HMI dari laptop Windows, termasuk prompt untuk Codex:
+[docs/untuk-rekan/SETUP-ROBOT-RASPI-TABLET-CODEX.md](docs/untuk-rekan/SETUP-ROBOT-RASPI-TABLET-CODEX.md).
+
 **Pasangkan tablet:** web NEVO → **Pengaturan → Sistem → Pasangkan tablet HMI** → buat kode 6 digit (berlaku
 24 jam, sekali pakai) → di tablet: Mode Perawat → Pengaturan → Koneksi → Pasangkan. Token perangkat berlaku
 sampai dicabut. Kode hilang bila gateway restart, buat ulang setelah rebuild.

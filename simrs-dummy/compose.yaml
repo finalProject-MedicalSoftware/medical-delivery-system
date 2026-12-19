@@ -88,6 +88,8 @@ services:
       # sim = robot simulasi bawaan; real = robot fisik lewat gateway (butuh ROBOT_MODE=real di simrs-dummy/.env)
       ROBOT_MODE: ${ROBOT_MODE:-sim}
       NEVO_HOME_BASE: ${NEVO_HOME_BASE:-}
+      # Robot fisik berputar 180° di tujuan (dua goal per bed) supaya tray di belakang menghadap pasien.
+      NEVO_ROBOT_TURNATDESTINATION: ${ROBOT_TURN_AT_DESTINATION:-true}
       # Unggahan peta dari robot (MAPPING_SAVE). Aktifkan hanya di jaringan uji; token opsional (header X-Robot-Upload-Token).
       ROBOT_MAP_UPLOAD_ENABLED: ${ROBOT_MAP_UPLOAD_ENABLED:-false}
       ROBOT_MAP_UPLOAD_TOKEN: ${ROBOT_MAP_UPLOAD_TOKEN:-}
@@ -175,6 +177,8 @@ services:
       TOPIC_DLQ: simrs.delivery.events.dlq
       WS_AUTH_TOKEN: ${WS_AUTH_TOKEN:-}
       INTERNAL_PUBLISH_SECRET: ${INTERNAL_PUBLISH_SECRET:-}
+      # SI ROBOT lewat proxy publik (Cloudflare) wajib bertoken ini; kosong = ditolak. Jalur langsung tidak terpengaruh.
+      ROBOT_SI_TOKEN: ${ROBOT_SI_TOKEN:-}
       # Registry robot + tujuan uplink status misi (GOAL_COMPLETE dll) ada di backend.
       REGISTRY_BACKEND_URL: http://medical-backend:8080
       # Gerak fisik robot (teleop, misi). false = hanya stop. Nyalakan HANYA saat uji robot yang diawasi.

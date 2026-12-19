@@ -3,12 +3,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Map as MapIcon,
-  MapPin,
   RefreshCw,
   CheckCircle2,
-  Plus,
   Trash2,
-  Edit2,
   Power,
   Check,
   ExternalLink,
@@ -44,13 +41,6 @@ type RoomItem = {
   beds?: { id?: string; number?: string; bedNumber?: string; occupied?: boolean }[];
 };
 
-const YAW_PRESETS: [string, 'presetFront' | 'presetLeft' | 'presetBack' | 'presetRight'][] = [
-  ['0.00', 'presetFront'],
-  ['1.57', 'presetLeft'],
-  ['3.14', 'presetBack'],
-  ['-1.57', 'presetRight'],
-];
-
 export default function MapsPage() {
   const { user, request, selectedRobotId } = useApp();
   const { dict, language } = useLanguage();
@@ -67,15 +57,6 @@ export default function MapsPage() {
 
   // Selected waypoint for map highlight
   const [selectedWpId, setSelectedWpId] = useState<string | null>(null);
-
-  // Waypoint form state
-  const [editingWpId, setEditingWpId] = useState<string | null>(null);
-  const [wpRoomCode, setWpRoomCode] = useState('');
-  const [wpBedId, setWpBedId] = useState('');
-  const [wpName, setWpName] = useState('');
-  const [wpX, setWpX] = useState('');
-  const [wpY, setWpY] = useState('');
-  const [wpYaw, setWpYaw] = useState('0.00');
 
   // Notification message (local toast)
   const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
@@ -147,13 +128,6 @@ export default function MapsPage() {
     };
   }, [selectedMapId, request, t.loadDetailFail]);
 
-  // Handle map canvas click coordinates
-  const handleCanvasPick = (x: number, y: number) => {
-    setWpX(x.toFixed(3));
-    setWpY(y.toFixed(3));
-    notify('info', t.coordCopied.replace('{x}', x.toFixed(3)).replace('{y}', y.toFixed(3)));
-  };
-
   // Web map activation is restricted to OPERATOR.
   const handleActivateMap = async (id: string) => {
     if (!isOperator) {
@@ -170,68 +144,6 @@ export default function MapsPage() {
       await loadInitialData();
     } catch (err: any) {
       notify('error', `${t.activate}: ${err.message}`);
-    }
-  };
-
-  // Waypoint Form: Save (Create or Update)
-  const handleSaveWaypoint = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedMapId) {
-      notify('error', t.selectMapFirst);
-      return;
-    }
-    if (!wpName.trim()) {
-      notify('error', t.nameRequired);
-      return;
-    }
-    const xVal = parseFloat(wpX);
-    const yVal = parseFloat(wpY);
-    const yawVal = parseFloat(wpYaw);
-    if (isNaN(xVal) || isNaN(yVal) || isNaN(yawVal)) {
-      notify('error', t.coordInvalid);
-      return;
-    }
-
-    try {
-      const payload = {
-        roomCode: wpRoomCode.trim() || null,
-        bedId: wpBedId.trim() || null,
-        name: wpName.trim(),
-        x: xVal,
-        y: yVal,
-        yaw: yawVal,
-      };
-
-      if (editingWpId) {
-        await request(`maps/${selectedMapId}/waypoints/${editingWpId}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        notify('success', t.waypointUpdated.replace('{name}', wpName));
-      } else {
-        await request(`maps/${selectedMapId}/waypoints`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        notify('success', t.waypointAdded.replace('{name}', wpName));
-      }
-
-      // Reset form
-      setEditingWpId(null);
-      setWpRoomCode('');
-      setWpBedId('');
-      setWpName('');
-      setWpX('');
-      setWpY('');
-      setWpYaw('0.00');
-
-      // Refresh waypoints
-      const updatedWps = await request(`maps/${selectedMapId}/waypoints`);
-      setWaypoints(updatedWps);
-    } catch (err: any) {
-      notify('error', err.message);
     }
   };
 
@@ -258,31 +170,9 @@ export default function MapsPage() {
       const updatedWps = await request(`maps/${selectedMapId}/waypoints`);
       setWaypoints(updatedWps);
       if (selectedWpId === wpId) setSelectedWpId(null);
-      if (editingWpId === wpId) setEditingWpId(null);
     } catch (err: any) {
       notify('error', err.message);
     }
-  };
-
-  // Start editing a waypoint
-  const startEditWaypoint = (wp: WaypointItem) => {
-    setEditingWpId(wp.id);
-    setWpRoomCode(wp.room_code || '');
-    setWpBedId(wp.bed_id || '');
-    setWpName(wp.name);
-    setWpX(wp.x.toString());
-    setWpY(wp.y.toString());
-    setWpYaw(wp.yaw.toString());
-    setSelectedWpId(wp.id);
-  };
-
-  // Map room to waypoint helper
-  const startMappingRoom = (room: RoomItem) => {
-    setEditingWpId(null);
-    setWpRoomCode(room.roomCode);
-    setWpBedId('');
-    setWpName(room.name);
-    notify('info', t.mappingRoomMode.replace('{name}', room.name));
   };
 
   const rosMaps = records.filter((r) => r.kind === 'ROS');
@@ -393,193 +283,13 @@ export default function MapsPage() {
                   meta={selectedMapMeta}
                   waypoints={waypoints}
                   selectedWaypointId={selectedWpId}
-                  onSelectWaypoint={(wp) => {
-                    setSelectedWpId(wp ? wp.id : null);
-                    if (wp) {
-                      setEditingWpId(wp.id);
-                      setWpRoomCode(wp.room_code || '');
-                       setWpBedId(wp.bed_id || '');
-                      setWpName(wp.name);
-                      setWpX(wp.x.toString());
-                      setWpY(wp.y.toString());
-                      setWpYaw(wp.yaw.toString());
-                    }
-                  }}
-                  onPickCoordinate={handleCanvasPick}
+                  onSelectWaypoint={(wp) => setSelectedWpId(wp ? wp.id : null)}
+                  onPickCoordinate={() => undefined}
                 />
-                <p className="text-[11px] txt-sec flex items-center gap-1.5">
-                  <MapPin size={12} className="text-accent" />
-                  {t.pickHint}
-                </p>
               </div>
 
               {/* Waypoints & Rooms Sidebar (5 cols) */}
               <div className="lg:col-span-5 space-y-5">
-                {/* Add/Edit Waypoint Card */}
-                <div className="glass-panel p-5">
-                  <div className="flex items-center justify-between mb-4 pb-3 border-b border-base">
-                    <h3 className="font-semibold text-sm flex items-center gap-2 txt-main">
-                      <MapPin size={16} className="text-accent" />
-                      {editingWpId ? t.editWaypoint : t.addWaypoint}
-                    </h3>
-                    {editingWpId && (
-                      <button
-                        onClick={() => {
-                          setEditingWpId(null);
-                          setWpRoomCode('');
-                           setWpBedId('');
-                          setWpName('');
-                          setWpX('');
-                          setWpY('');
-                          setWpYaw('0.00');
-                        }}
-                        className="text-xs txt-sec hover:txt-main"
-                      >
-                        {t.cancelMapping}
-                      </button>
-                    )}
-                  </div>
-
-                  <form onSubmit={handleSaveWaypoint} className="space-y-3">
-                      <p className="text-[11px] txt-sec">Untuk tombol Homebase di header, buat satu waypoint bernama <b>HOMEBASE</b> pada peta aktif tanpa memilih ruang atau kasur.</p>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label htmlFor="waypoint-room-code" className="text-[11px] txt-sec font-medium block mb-1">
-                          {t.roomCode}
-                        </label>
-                        <select
-                          id="waypoint-room-code"
-                          value={wpRoomCode}
-                          onChange={(e) => {
-                            setWpRoomCode(e.target.value);
-                             setWpBedId('');
-                            const matchedRoom = rooms.find((r) => r.roomCode === e.target.value);
-                            if (matchedRoom && !wpName) {
-                              setWpName(matchedRoom.name);
-                            }
-                          }}
-                          className="w-full bg-input border border-base text-xs txt-main rounded-xl p-2.5 focus:outline-none focus:border-accent"
-                        >
-                          <option value="">{t.noRoomRelation}</option>
-                          {rooms.map((r) => (
-                            <option key={r.roomCode} value={r.roomCode}>
-                              {r.roomCode} - {r.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label htmlFor="waypoint-bed-id" className="text-[11px] txt-sec font-medium block mb-1">
-                          {language === 'id' ? 'Kasur SIMRS' : 'SIMRS Bed'}
-                        </label>
-                        <select
-                          id="waypoint-bed-id"
-                          value={wpBedId}
-                          onChange={(e) => {
-                            setWpBedId(e.target.value);
-                            const room = rooms.find((r) => r.roomCode === wpRoomCode);
-                            const bed = room?.beds?.find((b) => b.id === e.target.value);
-                            if (bed && (!wpName || wpName === room?.name)) setWpName(`${room?.name} · Bed ${bed.number ?? bed.bedNumber ?? ''}`);
-                          }}
-                          disabled={!wpRoomCode}
-                          className="w-full bg-input border border-base text-xs txt-main rounded-xl p-2.5 focus:outline-none focus:border-accent"
-                        >
-                          <option value="">{language === 'id' ? 'Waypoint umum ruangan' : 'Room-level waypoint'}</option>
-                          {(rooms.find((r) => r.roomCode === wpRoomCode)?.beds ?? []).filter((b) => b.id).map((bed) => (
-                            <option key={bed.id} value={bed.id}>Bed {bed.number ?? bed.bedNumber ?? bed.id}</option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label htmlFor="waypoint-name" className="text-[11px] txt-sec font-medium block mb-1">
-                          {t.waypointName} <span className="text-error">*</span>
-                        </label>
-                        <input
-                          id="waypoint-name"
-                          type="text"
-                          required
-                          value={wpName}
-                          onChange={(e) => setWpName(e.target.value)}
-                          className="w-full bg-input border border-base text-xs txt-main rounded-xl p-2.5 focus:outline-none focus:border-accent"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-3">
-                      <div>
-                        <label htmlFor="waypoint-x" className="text-[11px] txt-sec font-medium block mb-1">
-                          {t.axisX} <span className="text-error">*</span>
-                        </label>
-                        <input
-                          id="waypoint-x"
-                          type="number"
-                          step="0.001"
-                          required
-                          value={wpX}
-                          onChange={(e) => setWpX(e.target.value)}
-                          placeholder="-2.50"
-                          className="w-full bg-input border border-base text-xs font-mono txt-main rounded-xl p-2.5 focus:outline-none focus:border-accent"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="waypoint-y" className="text-[11px] txt-sec font-medium block mb-1">
-                          {t.axisY} <span className="text-error">*</span>
-                        </label>
-                        <input
-                          id="waypoint-y"
-                          type="number"
-                          step="0.001"
-                          required
-                          value={wpY}
-                          onChange={(e) => setWpY(e.target.value)}
-                          placeholder="4.10"
-                          className="w-full bg-input border border-base text-xs font-mono txt-main rounded-xl p-2.5 focus:outline-none focus:border-accent"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="waypoint-yaw" className="text-[11px] txt-sec font-medium block mb-1">
-                          {t.yaw} <span className="text-error">*</span>
-                        </label>
-                        <input
-                          id="waypoint-yaw"
-                          type="number"
-                          step="0.01"
-                          required
-                          value={wpYaw}
-                          onChange={(e) => setWpYaw(e.target.value)}
-                          placeholder="0.00"
-                          className="w-full bg-input border border-base text-xs font-mono txt-main rounded-xl p-2.5 focus:outline-none focus:border-accent"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Quick orientation buttons */}
-                    <div className="flex items-center gap-1.5 pt-1 flex-wrap">
-                      <span className="text-[10px] txt-sec">{t.yawPreset}:</span>
-                      {YAW_PRESETS.map(([val, key]) => (
-                        <button
-                          key={val}
-                          type="button"
-                          onClick={() => setWpYaw(val)}
-                          className="text-[10px] bg-elevated hover:bg-input border border-base txt-sec hover:txt-main px-2 py-0.5 rounded-md"
-                        >
-                          {t[key]}
-                        </button>
-                      ))}
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="btn-primary w-full mt-2 text-xs flex items-center justify-center gap-2"
-                    >
-                      {editingWpId ? <Check size={16} /> : <Plus size={16} />}
-                      {editingWpId ? t.updateWaypoint : t.saveWaypoint}
-                    </button>
-                  </form>
-                </div>
-
                 {/* Waypoint List & Room Directory */}
                 <div className="glass-panel p-5 flex flex-col h-[320px]">
                   <div className="flex items-center justify-between pb-3 border-b border-base">
@@ -608,10 +318,7 @@ export default function MapsPage() {
                           >
                             <div
                               className="flex-1 cursor-pointer"
-                              onClick={() => {
-                                setSelectedWpId(wp.id);
-                                startEditWaypoint(wp);
-                              }}
+                              onClick={() => setSelectedWpId(wp.id)}
                             >
                               <div className="font-medium flex items-center gap-1.5">
                                 <span className={wp.enabled ? 'txt-accent' : 'txt-sec line-through'}>
@@ -644,13 +351,6 @@ export default function MapsPage() {
                                 }`}
                               >
                                 <Power size={13} />
-                              </button>
-                              <button
-                                onClick={() => startEditWaypoint(wp)}
-                                title={t.editWaypoint}
-                                className="p-1.5 rounded-lg border border-base bg-elevated txt-sec hover:txt-main transition-colors"
-                              >
-                                <Edit2 size={13} />
                               </button>
                               <button
                                 onClick={() => handleDeleteWaypoint(wp.id, wp.name)}
@@ -692,21 +392,13 @@ export default function MapsPage() {
                                 </span>
                               ) : matchedWp ? (
                                 <button
-                                  onClick={() => {
-                                    setSelectedWpId(matchedWp.id);
-                                    startEditWaypoint(matchedWp);
-                                  }}
+                                  onClick={() => setSelectedWpId(matchedWp.id)}
                                   className="status-pill status-success text-[10px] flex items-center gap-1"
                                 >
                                   <Check size={12} /> {t.mapped}
                                 </button>
                               ) : (
-                                <button
-                                  onClick={() => startMappingRoom(room)}
-                                  className="status-pill status-warning text-[10px] flex items-center gap-1 transition-colors"
-                                >
-                                  <Plus size={12} /> {t.mapRoom}
-                                </button>
+                                <span className="status-pill status-warning text-[10px]">{language === 'id' ? 'Belum ada titik' : 'No point yet'}</span>
                               )}
                             </div>
                           );
