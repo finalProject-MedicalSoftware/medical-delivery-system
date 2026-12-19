@@ -74,6 +74,7 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.POST, "/api/v1/robot-maps/upload").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/maps/*/robot-package").hasRole("OPERATOR")
                         .requestMatchers("/api/v1/users", "/api/v1/users/**", "/api/v1/activity-log").hasAnyRole("OPERATOR", "PERAWAT")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/missions/activity").hasAnyRole("OPERATOR", "PERAWAT")
                         .requestMatchers(HttpMethod.POST, "/api/v1/missions", "/api/v1/missions/manifest", "/api/v1/missions/*/cancel", "/api/v1/missions/schedules").hasRole("PERAWAT")
                         .requestMatchers(HttpMethod.PUT, "/api/v1/missions/schedules/*").hasRole("PERAWAT")
                         .requestMatchers(HttpMethod.POST, "/api/v1/missions/schedules/*/cancel").hasRole("PERAWAT")

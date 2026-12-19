@@ -54,14 +54,12 @@ export default function UserDropdown({ username, role, onLogoutClick }: UserDrop
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
         aria-haspopup="true"
-        className="flex items-center gap-2 bg-bg-elevated border border-border-base rounded-xl pl-1.5 pr-2 py-1 hover:bg-card transition-colors"
+        aria-label={`${dict.header.account}: ${getRoleLabel()}`}
+        className="nevo-profile-trigger flex items-center gap-3 transition-colors"
       >
-        <span className="w-7 h-7 rounded-lg bg-accent text-white text-xs font-bold flex items-center justify-center shrink-0">
-          {initials}
-        </span>
+        <span className="nevo-profile-avatar flex items-center justify-center shrink-0"><UserRound size={22} strokeWidth={1.8} /></span>
         <span className="hidden md:flex flex-col items-start leading-tight">
-          <span className="text-xs font-semibold text-txt-main">{username}</span>
-          <span className="text-[10px] text-txt-sec">{getRoleLabel()}</span>
+          <span className="text-sm font-semibold text-txt-main">{getRoleLabel()}</span>
         </span>
         <ChevronDown
           size={14}
