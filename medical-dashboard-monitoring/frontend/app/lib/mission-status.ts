@@ -25,7 +25,7 @@ export function missionStatusLabel(status: string, dict: Dictionary) {
     case 'SUCCEEDED': return t.statusSucceeded;
     case 'CANCELLED': return t.statusCancelled;
     case 'FAILED': return t.statusFailed;
-    case 'UNKNOWN': return 'Ditahan — perlu rekonsiliasi';
+    case 'UNKNOWN': return t.statusUnknown;
     default: return status;
   }
 }

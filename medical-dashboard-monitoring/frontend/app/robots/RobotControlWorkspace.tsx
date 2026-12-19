@@ -1,11 +1,11 @@
 'use client';
 
 /**
- * /robots — kendali robot via gateway WS (protokol TIFA) melalui BFF:
+ * Workspace pemetaan melalui gateway WS (protokol TIFA) dan BFF:
  * - roster robot dari SSE /api/ws/stream (burst SSE_ROSTER + frame READY/POSITION/BATTERY/ERROR),
  * - teleop hold (tombol + WASD) gaya TIFA: level kecepatan, ramp naik, kirim ulang tiap 150 ms selama ditahan,
  *   ramp turun saat dilepas → POST /api/ws/command {code:'TELEOP',data:{linear,angular}} (fraksi batas gateway),
- * - log ACK/ERROR dari robot. Kontrol mapping berada di halaman Peta & Waypoint.
+ * - status pemetaan pada halaman Peta & Waypoint.
  * Tanpa useApp().request/telemetry — semua data live dari relay, bukan simulator backend.
  */
 import React, { useState, useEffect, useRef } from 'react';
@@ -18,9 +18,8 @@ import { countOnlineRobots, applyBootStatus } from '../lib/robot-roster';
 import { csrfHeaders } from '../lib/csrf';
 import MappingPanel from './MappingPanel';
 
-type RosterEntry = { robot_id: string; lastCode: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; initSince?: number };
+type RosterEntry = { robot_id: string; lastSeen: number; status: string; mode?: string; position: any; battery: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; initSince?: number };
 type Vec = { linear: number; angular: number };
-type LogItem = { at: number; robot: string; code: string; text: string; bad: boolean };
 
 // Pola TIFA TeleopDpad: ramp naik/turun, kirim ulang selama ditahan (twist_mux robot timeout 0.5 s).
 const ACCEL = [0.25, 0.5, 0.75, 1];
@@ -28,16 +27,6 @@ const DECEL = [0.75, 0.5, 0.25];
 const TICK_MS = 150;
 // Fraksi dari batas gateway TELEOP_MAX_LINEAR/ANGULAR. Default pelan untuk uji pertama.
 const SPEEDS = { slow: 0.5, normal: 1 } as const;
-const LOG_CODES = new Set(['INIT', 'ACK', 'ERROR', 'MAPPING_STATUS', 'MAPPING_DONE', 'GOAL_COMPLETE', 'ROBOT_STUCK', 'EXPRESSION', 'EMERGENCY_STOP', 'ESTOP_RESET']);
-
-function describe(f: any): LogItem {
-  const d = f.data || {};
-  const text = f.code === 'ACK' ? `${d.command_id ?? '?'} → ${d.status ?? '?'}` :
-    f.code === 'ERROR' ? `${d.error_code ?? d.error ?? 'ERROR'}: ${d.error_message ?? d.message ?? ''}` :
-    JSON.stringify(Object.fromEntries(Object.entries(d).filter(([k]) => !['robot_id', 'ui_id', 'device_authenticated', 'gatewayReceivedAt', 'gatewayReceiveSequence', 'sessionEpoch', 'freshness', 'sourceTimestamp'].includes(k)))).slice(0, 160);
-  const bad = f.code === 'ERROR' || f.code === 'ROBOT_STUCK' || /REJECT|FAIL|MISSING|ERROR/i.test(String(d.status ?? ''));
-  return { at: Date.now(), robot: d.robot_id, code: f.code, text, bad };
-}
 
 /** Merge frame TIFA uplink ke roster (mirror trackRoster di lib/ws-relay). */
 function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
@@ -46,7 +35,6 @@ function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
   const old = list.find((x) => x.robot_id === id);
   const next: RosterEntry = {
     robot_id: id,
-    lastCode: f.code,
     lastSeen: Date.now(),
     status: old?.status || 'UNKNOWN',
     mode: old?.mode,
@@ -100,7 +88,6 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
   const [actionError, setActionError] = useState('');
   const [targetId, setTargetId] = useState('');
   const [sending, setSending] = useState(false);
-  const [log, setLog] = useState<LogItem[]>([]);
   // Frame robot diteruskan ke panel mapping saat workspace dipasang di halaman Peta.
   const frameBus = useRef<((f: any) => void) | null>(null);
   const [speed, setSpeed] = useState<keyof typeof SPEEDS>('slow');
@@ -126,7 +113,6 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
       else if (item?.type === 'SSE_ROSTER') { if (relayConnectedRef.current) setRoster(Array.isArray(item.robots) ? item.robots : []); }
       else if (item?.code && item.data?.robot_id) {
         if (relayConnectedRef.current) setRoster((cur) => applyFrame(cur, item));
-        if (LOG_CODES.has(item.code)) setLog((cur) => [describe(item), ...cur].slice(0, 30));
         frameBus.current?.(item);
       }
       else if (item?.error) setStreamError(item.error);
@@ -317,7 +303,6 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
   const avgBattery = roster.reduce((sum, r) => sum + Number(r.battery ?? 0), 0) / Math.max(roster.length, 1);
   const onlineCount = countOnlineRobots(connected, roster);
   const pos = target?.position && Number.isFinite(Number(target.position?.x)) ? target.position : null;
-  const visibleLog = targetId ? log.filter((l) => l.robot === targetId) : log;
 
   // Tombol hold: pointerdown mulai, lepas/batal/keluar area = stop (via removeVec).
   const KEY_OF: Record<string, string> = {
@@ -409,10 +394,6 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
             <dt className="txt-sec text-xs">{t.lastSeen}</dt>
             <dd className="font-mono text-xs txt-main mt-1">{target?.lastSeen ? new Date(target.lastSeen).toLocaleTimeString(locale) : '—'}</dd>
           </div>
-          <div className="bg-elevated rounded-xl p-3 border border-border-base">
-            <dt className="txt-sec text-xs">Frame terakhir</dt>
-            <dd className="font-mono text-xs txt-main mt-1">{target?.lastCode || '—'}</dd>
-          </div>
         </dl>
 
         <div className="robot-control-grid">{!mapping && <figure className="robot-preview"><RobotArtwork variant="fullbody" /><figcaption>{language === 'id' ? 'Ilustrasi desain robot NEVO · bukan video langsung. Feed kamera belum tersedia.' : 'NEVO design illustration · not a live video. Camera feed unavailable.'}</figcaption></figure>}{/* Teleop: tombol hold + WASD */}
@@ -450,18 +431,6 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
           <MappingPanel targetId={targetId} targetMode={target?.mode} targetStatus={target?.status} canMove={canMove} sending={sending}
             send={(code, data) => postCommand(code, data)} frameBus={frameBus} />
         )}
-        <div className="robot-replies space-y-3">
-          <div>
-            <p className="text-xs font-semibold txt-main mb-1">Balasan robot {targetId ? `(${targetId})` : ''}</p>
-            <ul className="text-[11px] font-mono max-h-48 overflow-y-auto bg-elevated border border-border-base rounded-xl p-2 space-y-0.5" aria-live="polite">
-              {visibleLog.length === 0 ? <li className="txt-sec">Belum ada balasan robot.</li> : visibleLog.map((l, i) => (
-                <li key={`${l.at}-${i}`} className={l.bad ? 'text-error' : 'txt-main'}>
-                  <span className="txt-sec">{new Date(l.at).toLocaleTimeString(locale)}</span> {l.code} {l.text}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
       </section>
 
       {!mapping && <div className="grid grid-cols-2 md:grid-cols-3 gap-3" role="group" aria-label={t.fleetTotal}>
@@ -484,7 +453,6 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
           <div key={r.robot_id} className="px-4 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-mono text-sm txt-main shrink-0">{r.robot_id}</span>
-              <span className="text-xs txt-sec shrink-0">{r.lastCode}</span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <span className="font-mono text-xs txt-sec">{r.battery != null ? `${r.battery}%` : '—'}</span>

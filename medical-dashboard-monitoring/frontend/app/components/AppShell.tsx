@@ -23,6 +23,7 @@ export interface RobotTelemetry {
   name: string;
   model: string;
   status: string; // IDLE, NAVIGATING, CHARGING, ERROR
+  connectionStatus?: string;
   mode: string;
   battery: number;
   /** true bila persen baterai berasal dari frame BATTERY robot fisik (bukan nilai bawaan). */
@@ -59,6 +60,10 @@ interface AppContextType {
   logout: () => Promise<void>;
   telemetry: RobotTelemetry;
   robots: RobotTelemetry[];
+  robotFrames: {
+    robot_id: string; mode?: string; status?: string; gatewayReceivedAt?: string;
+    position?: { x?: number; y?: number; yaw?: number; gatewayReceivedAt?: string } | null;
+  }[];
   selectedRobotId: string;
   selectRobot: (robotId: string) => void;
   selectedRobotConnected: boolean;
@@ -72,19 +77,19 @@ interface AppContextType {
 }
 
 const defaultTelemetry: RobotTelemetry = {
-  robotId: 'NEVO-01',
-  name: 'Robot Pengantar Obat NEVO #1',
+  robotId: '',
+  name: '',
   model: '',
-  status: 'IDLE',
-  mode: 'AUTONOMOUS',
-  battery: 95.0,
-  pose: { x: -5.0, y: -5.0, yaw: 0.0 },
+  status: 'UNKNOWN',
+  mode: 'UNKNOWN',
+  battery: 0,
+  pose: { x: 0, y: 0, yaw: 0 },
   speed: 0.0,
   activeMissionId: null,
   queueLength: 0,
   compartmentCount: 0,
-  simulated: true,
-  lastSeen: new Date().toISOString(),
+  simulated: false,
+  lastSeen: '',
   telemetryAvailable: false,
 };
 
@@ -95,6 +100,7 @@ function normalizeRobot(raw: any, fallback: RobotTelemetry = defaultTelemetry): 
     name: String(raw?.name ?? fallback.name),
     model: String(raw?.model ?? fallback.model ?? ''),
     status: String(raw?.status ?? fallback.status),
+    connectionStatus: typeof raw?.connectionStatus === 'string' ? raw.connectionStatus : undefined,
     mode: String(raw?.mode ?? fallback.mode ?? 'UNKNOWN'),
     battery: Number.isFinite(Number(raw?.battery)) ? Number(raw.battery) : fallback.battery,
     pose: {
@@ -117,6 +123,7 @@ const AppContext = createContext<AppContextType>({
   logout: async () => {},
   telemetry: defaultTelemetry,
   robots: [],
+  robotFrames: [],
   selectedRobotId: '',
   selectRobot: () => {},
   selectedRobotConnected: false,
@@ -182,13 +189,10 @@ function SidebarLink({
         collapsed ? 'w-12 h-12 justify-center mx-auto' : 'gap-3 px-3 py-2.5'
       } ${
         active
-          ? 'bg-white text-accent font-semibold shadow-sm'
-          : 'text-white hover:bg-white/10'
+          ? 'bg-accent-muted text-accent font-semibold'
+          : 'txt-sec hover:bg-accent-muted'
       }`}
     >
-      {active && !collapsed && (
-        <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-7 bg-accent rounded-l-full" />
-      )}
       <Icon size={20} className="shrink-0" />
       {!collapsed && <span className="text-sm truncate">{label}</span>}
     </Link>
@@ -215,6 +219,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // antara reset authChecked dan guard pada commit navigasi yang sama).
   const [authFor, setAuthFor] = useState<string | null>(null);
   const [robots, setRobots] = useState<RobotTelemetry[]>([]);
+  const [robotFrames, setRobotFrames] = useState<AppContextType['robotFrames']>([]);
   const [selectedRobotId, setSelectedRobotId] = useState('');
   const [backendConnected, setBackendConnected] = useState(false);
   const [simrsStatus, setSimrsStatus] = useState('UNKNOWN');
@@ -226,7 +231,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
-  const { dict } = useLanguage();
+  const { dict, language } = useLanguage();
+  const isId = language === 'id';
 
   const telemetry = useMemo(
     () => robots.find((robot) => robot.robotId === selectedRobotId) ?? defaultTelemetry,
@@ -377,6 +383,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!user || !wsEnabled) {
       setWsConnected(false);
+      setRobotFrames([]);
       return;
     }
     let es: EventSource | null = null;
@@ -400,7 +407,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             setRobots((current) => current.map((robot) => robot.robotId === id ? { ...robot, battery: n, batteryKnown: true } : robot));
           };
           if (env.code === 'BATTERY' && env.data) setBattery(String(env.data.robot_id ?? ''), env.data.battery_percent ?? env.data.battery);
-          else if (env.type === 'SSE_ROSTER' && Array.isArray(env.robots)) env.robots.forEach((r: any) => setBattery(String(r?.robot_id ?? ''), r?.battery));
+          else if (env.type === 'SSE_ROSTER' && Array.isArray(env.robots)) {
+            setRobotFrames(env.robots);
+            env.robots.forEach((r: any) => setBattery(String(r?.robot_id ?? ''), r?.battery));
+          } else if (env.type === 'SSE_RELAY' && env.connected === false) {
+            setRobotFrames([]);
+          }
           if (env.type === 'TELEMETRY' && env.data) {
             const robotId = String(env.data.robotId ?? env.data.robot_id ?? '');
             if (robotId) setRobots((current) => {
@@ -424,6 +436,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       // EventSource berhenti permanen pada non-200 (sesi OFF = 409) — retry manual.
       es.onerror = () => {
         setWsConnected(false);
+        setRobotFrames([]);
         es?.close();
         timer = setTimeout(connect, 3000);
       };
@@ -473,8 +486,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const role = (user.role || '').toUpperCase() as Role;
   if (!routeAllowed(pathname, role)) return <main className="min-h-screen grid place-items-center p-6">
     <section role="alert" className="glass-panel p-6 max-w-md">
-      <h1 className="font-semibold">Akses ditolak</h1>
-      <p className="text-sm txt-sec mt-2">Role akun ini tidak memiliki izin untuk membuka halaman tersebut.</p>
+      <h1 className="font-semibold">{isId ? 'Akses ditolak' : 'Access denied'}</h1>
+      <p className="text-sm txt-sec mt-2">{isId ? 'Role akun ini tidak memiliki izin untuk membuka halaman tersebut.' : 'Your account role does not have access to this page.'}</p>
       <div className="mt-4 flex flex-wrap gap-2">
         {ROLE_ALL.includes(role) && <Link href="/dashboard" className="btn-primary inline-flex">Dashboard</Link>}
         {ROLE_ALL.includes(role) && <Link href="/monitoring" className="btn-secondary inline-flex">Monitoring</Link>}
@@ -490,6 +503,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         logout,
         telemetry,
         robots,
+        robotFrames,
         selectedRobotId,
         selectRobot,
         selectedRobotConnected,
@@ -502,13 +516,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         request,
       }}
     >
-      <div className="flex h-screen bg-page text-txt-main overflow-hidden font-sans">
-        <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 z-[100] btn-primary">Lewati ke konten</a>
-        {isMobileMenuOpen && <button aria-label="Tutup menu" className="fixed inset-0 bg-black/40 z-40 md:hidden" onClick={() => setIsMobileMenuOpen(false)} />}
-        <aside className={`nevo-sidebar fixed md:relative z-50 h-full flex flex-col shrink-0 sidebar-transition text-white ${sidebarCollapsed ? 'is-collapsed w-64 md:w-20' : 'w-64'} ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}`}>
+      <div className="nevo-shell flex bg-page text-txt-main overflow-hidden font-sans">
+        <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 z-[100] btn-primary">{isId ? 'Lewati ke konten' : 'Skip to content'}</a>
+        {isMobileMenuOpen && <button aria-label={isId ? 'Tutup menu' : 'Close menu'} className="fixed inset-0 bg-black/40 z-40 md:hidden" onClick={() => setIsMobileMenuOpen(false)} />}
+        <aside className={`nevo-sidebar fixed md:relative z-50 h-full flex flex-col shrink-0 sidebar-transition ${sidebarCollapsed ? 'is-collapsed w-64 md:w-20' : 'w-64'} ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}`}>
           <Link href="/dashboard" className="px-6 pt-9 pb-7" aria-label="NEVO Autonomous Hospital Robot — Dashboard"><NevoBrand compact={sidebarCollapsed && !isMobileMenuOpen} /></Link>
-          <nav aria-label="Navigasi utama" className="flex-1 overflow-y-auto p-3 space-y-5">
-            {NAV_SECTIONS.map(section => <div key={section.sectionKey} className={section.sectionKey === 'sectionSystem' ? 'border-t border-white/25 pt-5' : ''}>
+          <nav aria-label={isId ? 'Navigasi utama' : 'Main navigation'} className="flex-1 overflow-y-auto p-3 space-y-5">
+            {NAV_SECTIONS.map(section => <div key={section.sectionKey} className={section.sectionKey === 'sectionSystem' ? 'border-t border-border-base pt-5' : ''}>
               <div className="space-y-1.5">{section.items.filter(it => it.roles.includes(role)).map(it => <SidebarLink
                 key={it.href} href={it.href} label={dict.sidebar[it.labelKey]} icon={it.icon} collapsed={sidebarCollapsed && !isMobileMenuOpen}
                 active={pathname === it.href || (it.href === '/monitoring' && pathname.startsWith('/missions/')) || (it.href === '/robots' && (pathname === '/tracking' || pathname.startsWith('/robots/'))) || (it.href === '/settings' && ['/account', '/users', '/simrs', '/settings/'].some(p => pathname.startsWith(p)))}
@@ -516,17 +530,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               />)}</div>
             </div>)}
           </nav>
-          <button type="button" onClick={() => setSidebarCollapsed(!sidebarCollapsed)} title={sidebarCollapsed ? dict.sidebar.expand : dict.sidebar.collapse} aria-label={sidebarCollapsed ? dict.sidebar.expand : dict.sidebar.collapse} className="hidden md:flex items-center gap-3 px-3 py-3 mx-3 mb-3 rounded-xl text-white/80 hover:bg-white/10">
+          <button type="button" onClick={() => setSidebarCollapsed(!sidebarCollapsed)} title={sidebarCollapsed ? dict.sidebar.expand : dict.sidebar.collapse} aria-label={sidebarCollapsed ? dict.sidebar.expand : dict.sidebar.collapse} className="hidden md:flex items-center gap-3 px-3 py-3 mx-3 mb-3 rounded-xl txt-sec hover:bg-accent-muted">
             {sidebarCollapsed ? <ChevronRight size={20} /> : <ChevronLeft size={20} />}
             {!sidebarCollapsed && <span className="text-xs">{dict.sidebar.collapse}</span>}
           </button>
         </aside>
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-          <header className="h-14 px-4 md:px-8 flex items-center justify-between shrink-0 bg-page border-b border-border-base/60 z-30">
+          <header className="nevo-topbar px-4 md:px-8 flex items-center justify-between shrink-0 bg-page border-b border-border-base z-30">
             <div className="flex items-center gap-3 min-w-0">
               <button type="button" onClick={() => setIsMobileMenuOpen(true)} className="md:hidden p-2 min-w-11 min-h-11 rounded-lg" aria-label={dict.header.menu} aria-expanded={isMobileMenuOpen}><Menu size={20} /></button>
               {telemetry.simulated && <span className="status-pill status-warning">{dict.common.simulated}</span>}
-              <span className="hidden sm:block text-xs txt-sec">Hospital Robotics Operations</span>
+              <span className="nevo-topbar-title hidden sm:block text-xs txt-sec">Hospital Robotics Operations</span>
             </div>
             <div className="flex items-center gap-3">
               <EmergencyStopButton robotId={selectedRobotId} />

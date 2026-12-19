@@ -2,42 +2,34 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { PageHeading, StatCard } from '../components/NevoUI';
+import { PageHeading } from '../components/NevoUI';
 import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
 import { statusPillClass, missionStatusLabel } from '../lib/mission-status';
-import VoiceCallPanel from '../components/VoiceCallPanel';
+
+import Pagination, { boundedPage, PAGE_SIZE } from '../components/Pagination';
 import {
-  History, Search, Filter, ChevronRight, RefreshCw, Plus, ClipboardList, Play, CheckCircle2, XCircle,
+  Search, ChevronRight, RefreshCw,
 } from 'lucide-react';
 
-const STATUS_FILTERS = ['ALL', 'QUEUED', 'EXECUTING', 'SUCCEEDED', 'CANCELLED', 'FAILED'];
-
-const KPI_GROUPS = [
-  { statuses: ['QUEUED', 'CREATED', 'PENDING', 'SUBMITTED', 'BACKEND_ACCEPTED', 'ROBOT_ACKNOWLEDGED'] },
-  { statuses: ['EXECUTING'] },
-  { statuses: ['SUCCEEDED'] },
-  { statuses: ['CANCELLED', 'FAILED'] },
-];
-
 export default function MonitoringPage() {
-  const { request, user } = useApp();
+  const { request } = useApp();
   const { dict, language } = useLanguage();
   const t = dict.missions;
+  const translate = (id: string, en: string) => language === 'id' ? id : en;
   const locale = language === 'id' ? 'id-ID' : 'en-US';
   const [missions, setMissions] = useState<any[]>([]);
-  const [schedules, setSchedules] = useState<any[]>([]);
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [missionPage, setMissionPage] = useState(1);
+  const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadMissions = useCallback((silent = false) => {
     if (!silent) setLoading(true);
-    request('missions?limit=100')
-      .then(setMissions)
-      .catch(() => {})
+    request('missions?limit=100&executingOnly=true')
+      .then((rows) => { setMissions(Array.isArray(rows) ? rows : []); setLoadError(false); })
+      .catch(() => { setMissions([]); setLoadError(true); })
       .finally(() => { if (!silent) setLoading(false); });
-    request('missions/schedules?limit=100').then(setSchedules).catch(() => setSchedules([]));
   }, [request]);
 
   useEffect(() => {
@@ -48,9 +40,8 @@ export default function MonitoringPage() {
   }, [loadMissions]);
 
   // Perjalanan teknis pulang ke homebase tidak dihitung sebagai pengantaran obat.
-  const robotMissions = missions.filter((mission) => mission.missionSource !== 'RETURN_HOME');
+  const robotMissions = missions.filter((mission) => mission.status === 'EXECUTING' && mission.missionSource !== 'RETURN_HOME');
   const filteredMissions = robotMissions.filter((m) => {
-    if (statusFilter !== 'ALL' && m.status !== statusFilter) return false;
     if (searchQuery) {
       const query = searchQuery.toLowerCase();
       return (
@@ -63,61 +54,27 @@ export default function MonitoringPage() {
     }
     return true;
   });
+  const currentMissionPage = boundedPage(missionPage, filteredMissions.length);
+  const pageMissions = filteredMissions.slice((currentMissionPage - 1) * PAGE_SIZE, currentMissionPage * PAGE_SIZE);
 
   return (
     <div className="missions-page space-y-6">
-      <PageHeading title="Monitoring" description="Pantau status, progres, jadwal, dan riwayat pengantaran obat." actions={<>{user?.role?.toUpperCase() === 'PERAWAT' && <Link href="/missions" className="btn-primary flex items-center gap-2"><Plus size={18} />Buat Misi</Link>}<button onClick={() => loadMissions()} className="btn-secondary flex items-center gap-2"><RefreshCw size={18} />{dict.common.refresh}</button></>} />
+      <PageHeading title={dict.sidebar.monitoring} description={translate("Pantau pengantaran obat yang sedang berjalan.", "Track medication deliveries in progress.")} actions={<><button onClick={() => loadMissions()} className="btn-secondary flex items-center gap-2"><RefreshCw size={18} />{dict.common.refresh}</button></>} />
       <p className="text-xs txt-sec">{language === 'id'
         ? 'Status misi selesai menunjukkan progres navigasi. Pengambilan obat secara fisik belum dapat dikonfirmasi oleh sistem.'
         : 'A completed mission status reflects navigation progress. Physical medication pickup cannot yet be confirmed by the system.'}</p>
-      {user?.role?.toUpperCase() === 'PERAWAT' && <VoiceCallPanel />}
-      <section className="glass-panel p-4 space-y-2" aria-label="Misi terjadwal">
-        <h2 className="font-semibold">Misi Terjadwal</h2>
-        {schedules.length === 0 ? <p className="text-xs txt-sec">Belum ada jadwal.</p> : schedules.map((schedule) =>
-          <Link key={schedule.id} href={`/missions/schedules/${schedule.id}`} className="block rounded-lg border border-base p-3 text-sm hover:border-accent">
-            <span className="font-medium">{schedule.state}</span> · {schedule.robot_id} · {new Date(schedule.scheduled_at).toLocaleString(locale)}
-            {schedule.last_error_code && <span className="block text-xs text-error">{schedule.last_error_code}</span>}
-          </Link>)}
-      </section>
-      {/* KPI strip misi per status (mockup monitoring-missions) */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        {KPI_GROUPS.map((g, index) => {
-          const count = robotMissions.filter((m) => g.statuses.includes(m.status)).length;
-          return (
-            <StatCard key={g.statuses[0]} label={missionStatusLabel(g.statuses[0], dict)} value={count} icon={[ClipboardList, Play, CheckCircle2, XCircle][index]} tone={index === 1 || index === 2 ? 'success' : 'brand'} />
-          );
-        })}
-      </div>
-
       {/* Filter & Search */}
       <div className="glass-panel missions-filters p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 flex-1 max-w-md bg-input border border-base rounded-xl px-3 py-2">
           <Search size={15} className="txt-sec" />
           <input
-            type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+            type="text" value={searchQuery} onChange={(e) => { setSearchQuery(e.target.value); setMissionPage(1); }}
             aria-label={t.searchPlaceholder}
             placeholder={t.searchPlaceholder}
             className="bg-transparent border-none txt-main focus:outline-none w-full"
           />
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <Filter size={15} className="txt-sec" />
-          <span className="txt-sec">{t.filterStatus}:</span>
-          {STATUS_FILTERS.map((st) => (
-            <button
-              key={st}
-              onClick={() => setStatusFilter(st)}
-              aria-pressed={statusFilter === st}
-              className={`px-3 py-1.5 rounded-lg font-medium transition-all ${
-                statusFilter === st
-                  ? 'bg-accent text-white shadow-sm'
-                  : 'bg-elevated txt-sec hover:txt-main border border-base'
-              }`}
-            >
-              {st === 'ALL' ? dict.common.all : missionStatusLabel(st, dict)}
-            </button>
-          ))}
-        </div>
+
       </div>
 
       {/* Table */}
@@ -144,10 +101,10 @@ export default function MonitoringPage() {
                 </tr>
               ) : filteredMissions.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="text-center py-8 txt-sec italic">{t.noMissions}</td>
+                  <td colSpan={9} className="text-center py-8 txt-sec italic">{loadError ? translate("Misi tidak dapat dimuat.", "Could not load missions.") : translate("Tidak ada misi yang sedang berjalan.", "No missions in progress.")}</td>
                 </tr>
               ) : (
-                filteredMissions.map((m) => (
+                pageMissions.map((m) => (
                   <tr key={m.id} className="hover:bg-elevated/60 transition-colors">
                     <td className="py-3 px-4 font-mono text-[11px] txt-sec">{m.id.slice(0, 8)}…</td>
                     <td className="py-3 px-4">
@@ -174,13 +131,13 @@ export default function MonitoringPage() {
                         {missionStatusLabel(m.status, dict)}
                       </span>
                       {m.approvalConflict && <span className="block text-[10px] font-semibold text-rose-700 mt-1">
-                        Persetujuan obat berubah atau belum dapat diverifikasi. Perlu tinjauan PERAWAT; Stop fisik tidak terkonfirmasi.
+                        {translate('Persetujuan obat berubah atau belum dapat diverifikasi. Perlu tinjauan PERAWAT; Stop fisik tidak terkonfirmasi.', 'Medication approval changed or could not be verified. Nurse review is required. A physical stop has not been confirmed.')}
                       </span>}
                       {m.handoffStatus && <span className="block text-[10px] txt-sec mt-1">
                         {language === 'id' ? 'Handoff' : 'Handoff'}: {m.handoffStatus}
                       </span>}
                       {m.bedsideStatus === 'PICKUP_UNCONFIRMED' && <span className="block text-[10px] font-semibold text-amber-700 mt-1">
-                        Timeout bedside dilaporkan HMI; pengambilan obat belum terkonfirmasi.
+                        {translate('Timeout bedside dilaporkan HMI; pengambilan obat belum terkonfirmasi.', 'The HMI reported a bedside timeout. Medication pickup is unconfirmed.')}
                       </span>}
                       <span className="block text-[10px] txt-sec mt-1">
                         {m.physicalDeliveryConfirmed === false
@@ -213,6 +170,9 @@ export default function MonitoringPage() {
             </tbody>
           </table>
         </div>
+        {!loading && <Pagination page={currentMissionPage} total={filteredMissions.length}
+          onPageChange={setMissionPage} label={translate("misi berjalan", "missions in progress")} />}
+        {!loading && missions.length >= 100 && <p className="px-4 pb-3 text-xs txt-sec">{translate('Daftar ini memuat hingga 100 misi berjalan.', 'This list contains up to 100 missions in progress.')}</p>}
       </div>
     </div>
   );

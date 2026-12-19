@@ -224,10 +224,6 @@ export default function MissionDetailPage() {
                     {new Date(evt.happenedAt).toLocaleString(locale)}
                   </span>
                 </div>
-                <p className="txt-main text-[11px] mt-0.5">{evt.message}</p>
-                <span className="text-[10px] txt-sec font-mono">
-                  {t.eventsSource}: {evt.source}
-                </span>
               </div>
             ))
           ) : (

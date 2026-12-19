@@ -208,10 +208,25 @@ public class MissionApi {
     };
 
     @GetMapping("/missions")
-    public List<Map<String, Object>> getMissions(@RequestParam(value = "limit", defaultValue = "50") int limit) {
-        List<Map<String, Object>> missions = db.query(MISSION_SELECT + "ORDER BY m.created_at DESC LIMIT ?", MISSION_ROW, limit);
+    public List<Map<String, Object>> getMissions(@RequestParam(value = "limit", defaultValue = "50") int limit,
+                                                 @RequestParam(defaultValue = "false") boolean executingOnly) {
+        String filter = executingOnly
+                ? "WHERE m.status = 'EXECUTING' AND m.mission_source IS DISTINCT FROM 'RETURN_HOME' "
+                : "";
+        List<Map<String, Object>> missions = db.query(MISSION_SELECT + filter + "ORDER BY m.created_at DESC LIMIT ?", MISSION_ROW, limit);
         missions.forEach(this::enrichBedsideStatus);
         return missions;
+    }
+
+    @GetMapping("/missions/activity")
+    public List<Map<String, Object>> getMissionActivity() {
+        return db.queryForList("SELECT e.id, e.mission_id AS \"missionId\", e.status::text AS status, " +
+                "e.happened_at AS \"happenedAt\", m.robot_id AS \"robotId\" " +
+                "FROM h_mission_event e JOIN t_mission m ON m.id=e.mission_id " +
+                "WHERE m.mission_source IS DISTINCT FROM 'RETURN_HOME' " +
+                "AND e.status::text IN ('CREATED','SUBMITTED','BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED'," +
+                "'QUEUED','EXECUTING','SUCCEEDED','FAILED','CANCELLED','UNKNOWN') " +
+                "ORDER BY e.happened_at DESC, e.id DESC LIMIT 100");
     }
 
     @GetMapping("/manifests/{manifestId}")

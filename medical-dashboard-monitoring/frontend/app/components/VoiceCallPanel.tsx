@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, Phone, PhoneOff, Volume2 } from 'lucide-react';
 import { useApp } from './AppShell';
+import { useLanguage } from './LanguageProvider';
 import { csrfHeaders } from '../lib/csrf';
 
 type CallEvent = { seq: number; code: string; data: Record<string, unknown> };
@@ -15,7 +16,29 @@ const terminal = new Set(['ENDED', 'DECLINED', 'FAILED', 'TIMED_OUT']);
 const stun = (process.env.NEXT_PUBLIC_VOICE_STUN_URLS || '').split(',').map((url) => url.trim())
   .filter((url) => /^stuns?:[^\s]+$/i.test(url));
 
-export default function VoiceCallPanel() {
+const voiceErrorEnglish = new Map<string, string>([
+  ["Permintaan komunikasi pasien belum tersedia.","Patient communication requests are unavailable."],
+  ["Koneksi terputus; server akan menutup panggilan melalui timeout.","Connection lost. The server will end the call when it times out."],
+  ["Ketersediaan robot tidak dapat diperiksa.","Could not check robot availability."],
+  ["Mikrofon memerlukan HTTPS atau localhost pada perangkat ini.","Microphone access requires HTTPS or localhost on this device."],
+  ["Browser mengembalikan track video; panggilan dibatalkan.","The browser supplied a video track. The call was cancelled."],
+  ["Izin mikrofon ditolak. Izinkan mikrofon lalu coba lagi.","Microphone access was denied. Allow access and try again."],
+  ["Mikrofon tidak ditemukan.","No microphone found."],
+  ["Panggilan tidak dapat dimulai.","Could not start the call."],
+  ["Panggilan dimulai, tetapi permintaan belum dapat ditandai ditangani.","The call started, but the request could not be marked as handled."],
+  ["Permintaan tidak dapat ditandai ditangani.","Could not mark the request as handled."],
+  ["Signaling gagal.","Signaling failed."],
+  ["Speaker tidak dapat diputar.","Could not play audio on the speaker."],
+  ["Perangkat speaker tidak dapat dipilih.","Could not select the speaker."],
+]);
+
+export default function VoiceCallPanel({ compact = false }: { compact?: boolean }) {
+  const [showManual, setShowManual] = useState(false);
+  const { language } = useLanguage();
+  const locale = language === 'id' ? 'id-ID' : 'en-US';
+  const errorText = (message: string) => language === 'id' ? message :
+    voiceErrorEnglish.get(message) ?? message.replace(/^Panggilan belum tersedia: /, 'Call unavailable: ');
+  const t = (id: string, en: string) => language === 'id' ? id : en;
   const { user, robots, request } = useApp();
   const [robotId, setRobotId] = useState('');
   const [availability, setAvailability] = useState<Availability | null>(null);
@@ -261,64 +284,68 @@ export default function VoiceCallPanel() {
 
   if (user?.role?.toUpperCase() !== 'PERAWAT') return null;
   return <div className="space-y-3">
-  <section className="glass-panel p-4 space-y-3" aria-label="Permintaan komunikasi pasien">
-    <h2 className="font-semibold">Permintaan Komunikasi Pasien
+  <section className={compact ? 'nurse-requests space-y-3' : 'glass-panel p-4 space-y-3'} aria-label={t('Permintaan komunikasi pasien', 'Patient communication requests')}>
+    <h2 className="font-semibold">{t('Permintaan Komunikasi Pasien', 'Patient Communication Requests')}
       {patientRequests.length > 0 && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">{patientRequests.length}</span>}
     </h2>
-    <p className="text-xs txt-sec">Permintaan dari HMI tidak memulai panggilan otomatis. Perawat harus memilih Panggil Suara.</p>
-    {patientRequests.length === 0 && !requestError && <p className="text-xs txt-sec">Belum ada permintaan aktif.</p>}
-    {patientRequests.map((item) => <div key={item.requestId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-base p-3 text-sm">
+    {!compact && <p className="text-xs txt-sec">{t('Permintaan dari HMI tidak memulai panggilan otomatis. Perawat harus memilih Panggil Suara.', 'HMI requests require a nurse to start a voice call.')}</p>}
+    {patientRequests.length === 0 && !requestError && <p className="text-xs txt-sec">{t('Belum ada permintaan aktif.', 'No active requests.')}</p>}
+    {patientRequests.map((item) => <div key={item.requestId} className={compact ? 'nurse-request-row' : 'flex flex-wrap items-center justify-between gap-2 rounded-lg border border-base p-3 text-sm'}>
       <div><span className="font-semibold">Robot {item.robotId}</span>
-        <span className="block text-xs txt-sec">{item.locationLabel} · {new Date(item.createdAt).toLocaleString('id-ID')} · {item.state}</span></div>
-      <div className="flex gap-2">
-        <button type="button" className="btn-secondary text-xs" onClick={() => setRobotId(item.robotId)}>Lihat</button>
+        <span className="block text-xs txt-sec">{item.locationLabel} · {new Date(item.createdAt).toLocaleString(locale)} · {item.state}</span></div>
+      <div className="flex flex-wrap gap-2">
+        {!compact && <button type="button" className="btn-secondary text-xs" onClick={() => setRobotId(item.robotId)}>{t('Lihat', 'View')}</button>}
         <button type="button" className="btn-primary text-xs" disabled={!!callId}
-          onClick={() => void callForPatient(item)}>Panggil Suara</button>
+          onClick={() => void callForPatient(item)}>{t('Panggil Suara', 'Start voice call')}</button>
         <button type="button" className="btn-secondary text-xs" onClick={() => {
           void request(`voice/web/patient-requests/${encodeURIComponent(item.requestId)}/ack`, { method: 'POST' })
             .then(() => refreshPatientRequests()).catch(() => setRequestError('Permintaan tidak dapat ditandai ditangani.'));
-        }}>Tandai Ditangani</button>
+        }}>{t('Tandai Ditangani', 'Mark as handled')}</button>
       </div>
     </div>)}
-    {requestError && <p role="alert" className="text-xs text-error">{requestError}</p>}
+    {requestError && <p role="alert" className="text-xs text-error">{errorText(requestError)}</p>}
   </section>
-  <section className="glass-panel p-4 space-y-3" aria-label="Panggilan suara">
+  {compact && !callId && <button type="button" className="text-accent text-sm font-semibold" aria-expanded={showManual} onClick={() => setShowManual(value => !value)}>
+    {showManual ? t('Tutup kontrol panggilan', 'Hide call controls') : t('Panggilan suara manual', 'Manual voice call')}
+  </button>}
+  <section className={compact ? 'space-y-3' : 'glass-panel p-4 space-y-3'} aria-label={t('Panggilan suara', 'Voice call')}
+    hidden={compact && !callId && !showManual && !error}>
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h2 className="font-semibold flex items-center gap-2"><Phone size={17} /> Panggilan Suara</h2>
-        <p className="text-xs txt-sec">Audio saja. Tidak direkam. HMI harus menerima panggilan.</p></div>
+      <div><h2 className="font-semibold flex items-center gap-2"><Phone size={17} /> {t('Panggilan Suara', 'Voice Call')}</h2>
+        <p className="text-xs txt-sec">{t('Audio saja. Tidak direkam. HMI harus menerima panggilan.', 'Audio only. Calls are not recorded. The HMI must accept the call.')}</p></div>
       <div className="flex flex-wrap gap-2 items-center">
-        <select className="input-field text-sm" aria-label="Robot untuk panggilan" value={robotId}
+        <select className="input-field text-sm" aria-label={t('Robot untuk panggilan', 'Robot for the call')} value={robotId}
           disabled={!!callId} onChange={(event) => setRobotId(event.target.value)}>
           {robots.map((robot) => <option key={robot.robotId} value={robot.robotId}>{robot.name || robot.robotId}</option>)}
         </select>
         {!callId ? <button className="btn-primary text-sm flex gap-2 items-center" type="button"
-          disabled={!availability?.available} onClick={() => void start()}><Phone size={16} /> Panggil Suara</button>
+          disabled={!availability?.available} onClick={() => void start()}><Phone size={16} /> {t('Panggil Suara', 'Start voice call')}</button>
           : <button className="btn-secondary text-sm flex gap-2 items-center" type="button"
-              onClick={() => void end()}><PhoneOff size={16} /> Akhiri</button>}
+              onClick={() => void end()}><PhoneOff size={16} /> {t('Akhiri', 'End call')}</button>}
       </div>
     </div>
     {!callId && <p className="text-xs txt-sec">{availability?.available
-      ? 'Siap untuk uji panggilan pada stop simulasi yang valid.'
-      : `Belum tersedia: ${availability?.reason || 'memeriksa robot dan HMI'}`}</p>}
+      ? t('Siap untuk uji panggilan pada stop simulasi yang valid.', 'Ready for a test call at a valid simulated stop.')
+      : `${t('Belum tersedia', 'Unavailable')}: ${availability?.reason || t('memeriksa robot dan HMI', 'checking robot and HMI')}`}</p>}
     {callId && <div className="flex flex-wrap items-center gap-3 text-sm">
       <span role="status">Status: {state} · {Math.floor(seconds / 60).toString().padStart(2, '0')}:{(seconds % 60).toString().padStart(2, '0')}</span>
       <button type="button" className="btn-secondary text-xs flex gap-1 items-center" onClick={() => {
         const next = !muted; local.current?.getAudioTracks().forEach((track) => { track.enabled = !next; }); setMuted(next);
-      }}>{muted ? <MicOff size={14} /> : <Mic size={14} />}{muted ? 'Nyalakan mikrofon' : 'Bisukan'}</button>
+      }}>{muted ? <MicOff size={14} /> : <Mic size={14} />}{muted ? t('Nyalakan mikrofon', 'Unmute microphone') : t('Bisukan', 'Mute microphone')}</button>
       {speakerIssue && <button type="button" className="btn-secondary text-xs" onClick={() =>
         void audio.current?.play().then(() => setSpeakerIssue(false)).catch(() => setError('Speaker tidak dapat diputar.'))}>
-        <Volume2 size={14} /> Aktifkan speaker</button>}
-      {outputs.length > 1 && <select className="input-field text-xs" aria-label="Pilih speaker" defaultValue=""
+        <Volume2 size={14} /> {t('Aktifkan speaker', 'Enable speaker')}</button>}
+      {outputs.length > 1 && <select className="input-field text-xs" aria-label={t('Pilih speaker', 'Select speaker')} defaultValue=""
         onChange={(event) => {
           const output = audio.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
           void output?.setSinkId?.(event.target.value).catch(() => setError('Perangkat speaker tidak dapat dipilih.'));
         }}>
-        <option value="">Speaker bawaan</option>
+        <option value="">{t('Speaker bawaan', 'Default speaker')}</option>
         {outputs.map((device, index) => <option key={device.deviceId || index} value={device.deviceId}>
           {device.label || `Speaker ${index + 1}`}</option>)}
       </select>}
     </div>}
-    <audio ref={audio} autoPlay controls aria-label="Audio dari HMI" className={callId ? 'w-full max-w-sm' : 'hidden'} />
-    {error && <p role="alert" className="text-sm text-error">{error}</p>}
+    <audio ref={audio} autoPlay controls aria-label={t('Audio dari HMI', 'Audio from the HMI')} className={callId ? 'w-full max-w-sm' : 'hidden'} />
+    {error && <p role="alert" className="text-sm text-error">{errorText(error)}</p>}
   </section></div>;
 }
