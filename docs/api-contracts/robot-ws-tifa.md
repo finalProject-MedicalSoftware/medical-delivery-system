@@ -241,6 +241,17 @@ bukan pengganti pengawasan manusia.
 | `EMERGENCY_STOP` | `{robot_id, reason?}` (reason ≤ 80 karakter) | Lolos gate `ALLOW_ROBOT_MOTION`, tanpa rate limit (kategori `stop`), tanpa cek registry backend. Gateway mengirim ke robot berurutan: `EMERGENCY_STOP {robot_id, reason}`, `TELEOP` vektor nol, `INTERRUPT {robot_id}` (cadangan untuk robot yang belum mengenal `EMERGENCY_STOP`; `INTERRUPT` saat robot tidak MOVING dijawab `ACK REJECTED` tanpa efek). Balasan ke UI: `STOP_DELIVERY {robot_id, sent:"EMERGENCY_STOP", outcome:"SENT_UNCONFIRMED"\|"UNKNOWN"}`; dicatat `logger.warn`. |
 | `ESTOP_RESET` | `{robot_id}` | Diteruskan verbatim; ikut gate `ALLOW_ROBOT_MOTION`. Tidak melanjutkan misi: misi terjeda tetap butuh `INTERRUPT_CANCEL` (lanjut) atau `INTERRUPT_CONFIRM` (batal). |
 
+**Kunci gateway (25/12/2026, menggantikan "ikut gate" pada baris `ESTOP_RESET`).** `EMERGENCY_STOP` mengunci robot di gateway
+(`estop.json`, satu direktori dengan `DEVICES_FILE`), juga bila robot sedang offline. Selama terkunci hanya `EMERGENCY_STOP`, `TELEOP` nol,
+`INTERRUPT`, dan kode non-gerak yang diteruskan; selain itu `ERROR {error:"ESTOP_LATCHED"}` (command backend ditolak 409). Robot yang
+tersambung lagi menerima ulang frame henti. `ESTOP_RESET` melepas kunci walau robot offline atau gate gerak mati, hanya dari sesi token bersama
+(BFF memeriksa OPERATOR); sesi tablet ditolak `ESTOP_RESET_OPERATOR_ONLY`. Frame ke robot tetap ikut gate; bila tidak dikirim, balasannya
+`DOWNLINK_SENT {outcome:"LATCH_RELEASED"}`. `ROBOT_PRESENCE` membawa `estop_latched:boolean` dan siaran `EMERGENCY_STOP` membawa `latched:boolean`.
+Kunci tidak berlaku untuk perintah lewat WS lokal/USB dan bukan pengganti E-stop fisik.
+
+**Dari tablet ke backend (25/12/2026).** `PICKUP_CONFIRM` dari tablet terpasang yang berhasil dikirim ke robot juga diteruskan ke
+`/internal/robot-events` (`collected`, `method`, `source:"HMI"`). `BATTERY` robot memakai `bus_voltage`; `voltage` tetap diterima.
+
 BFF `POST /api/ws/command`: `EMERGENCY_STOP` boleh oleh **semua pengguna
 login** (OPERATOR/FARMASI), tanpa gate gerak dan tanpa cek roster,
 `reason = "WEB:<username>"`; `ESTOP_RESET` hanya OPERATOR. Tombol STOP

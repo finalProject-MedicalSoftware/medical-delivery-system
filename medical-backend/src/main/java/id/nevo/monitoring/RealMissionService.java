@@ -199,8 +199,29 @@ public class RealMissionService {
                     pickup(robotId, turnAtDestination ? n.intValue() / 2 : n.intValue(),
                             !Boolean.FALSE.equals(data.get("collected")), Objects.toString(data.get("method"), "UNKNOWN"));
             }
+            case "HMI_ATTENTION" -> {
+                // Nomor manifest (BRIEF.sequence), bukan nomor goal robot: jangan dibagi dua pada mode putar.
+                if (Boolean.TRUE.equals(data.get("active")) && data.get("sequence") instanceof Number n)
+                    attention(robotId, n.intValue(), Objects.toString(data.get("reason"), ""));
+            }
             default -> { }
         }
+    }
+
+    /** Tablet meminta perawat datang. Hanya catatan + siaran; status misi dan SIMRS tidak berubah. */
+    private void attention(String robotId, int sequence, String reason) {
+        String message = switch (reason) {
+            case "PICKUP_TIMEOUT" -> "Perlu tindak lanjut: obat belum diambil sampai batas waktu; robot tetap menunggu perawat";
+            case "IDENTITY_BLOCKED" -> "Perlu tindak lanjut: gelang pasien tidak cocok; robot tetap menunggu perawat";
+            default -> null;
+        };
+        if (message == null) return;
+        List<Map<String, Object>> rows = db.queryForList(
+                "SELECT id, request_code, room_code FROM t_mission WHERE robot_id=? AND status='SUCCEEDED' AND manifest_sequence=? " +
+                        "AND updated_at > now() - interval '2 hours' ORDER BY updated_at DESC LIMIT 1", robotId, sequence);
+        if (rows.isEmpty()) { log.info("HMI_ATTENTION seq={} robot={} tanpa misi yang baru tiba; diabaikan", sequence, robotId); return; }
+        event((UUID) rows.get(0).get("id"), "SUCCEEDED", "HMI", message);
+        broadcast(rows.get(0), "SUCCEEDED", message);
     }
 
     /** Operator membatalkan: semua misi aktif robot jadi CANCELLED dan SIMRS diberi tahu. */
@@ -328,7 +349,7 @@ public class RealMissionService {
             event(id, "SUCCEEDED", "ROBOT", "Obat diambil (" + method + ")");
             return;
         }
-        event(id, "SUCCEEDED", "ROBOT", "Obat TIDAK diambil sampai batas waktu (" + method + "); robot membawa obat kembali");
+        event(id, "SUCCEEDED", "ROBOT", "Obat TIDAK diserahkan (" + method + "); robot membawa obat kembali");
         broadcast(m, "SUCCEEDED", "Obat tidak diambil; perawat diberi tahu");
         postSimrs(id, (String) m.get("request_code"), "NOT_COLLECTED", "Obat tidak diambil di ruang " + m.get("room_code") + "; robot membawa obat kembali.", null);
     }

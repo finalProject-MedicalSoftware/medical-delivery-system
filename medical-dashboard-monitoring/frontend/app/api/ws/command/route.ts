@@ -69,7 +69,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 });
   }
   if (code === 'ESTOP_RESET') {
-    console.warn(`[ws/command] ESTOP_RESET ${data.robot_id} oleh ${profile.username}`);
+    // Melepas kunci bukan perintah gerak: harus tetap bisa walau robot offline atau gate gerak mati.
+    const sent = sendDownlink({ code, data: { robot_id: data.robot_id } });
+    console.warn(`[ws/command] ESTOP_RESET ${data.robot_id} oleh ${profile.username}: ${sent ? 'terkirim' : 'relay putus'}`);
+    return sent
+      ? NextResponse.json({ accepted: true, outcome: 'QUEUED_UNCONFIRMED', robotId: data.robot_id })
+      : NextResponse.json({ error: 'RELAY_NOT_CONNECTED' }, { status: 503 });
   }
   if (code === 'TELEOP') {
     const linear = data.linear;

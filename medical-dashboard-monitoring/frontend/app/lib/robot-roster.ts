@@ -14,6 +14,36 @@ export function reportedBatteryVoltage(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+/** Tegangan dari frame BATTERY: `bus_voltage` (ina226_bridge robot) atau `voltage` (bentuk lama). */
+export function batteryFrameVoltage(d: any): number | null {
+  return reportedBatteryVoltage(d?.bus_voltage) ?? reportedBatteryVoltage(d?.voltage);
+}
+
+/** Keadaan yang butuh tindakan manusia, dikumpulkan relay dari frame robot, tablet, dan gateway. */
+export interface RobotAlerts {
+  estopLatched?: boolean;
+  estopReleasedAt?: number;
+  stuck?: { reason: string; at: number };
+  attention?: { sequence: number; reason: 'PICKUP_TIMEOUT' | 'IDENTITY_BLOCKED'; at: number };
+}
+
+/** Frame buatan gateway: tanpa sessionEpoch, jadi tidak ikut guard urutan telemetri dan bukan bukti robot hidup. */
+export const GATEWAY_FRAMES = new Set(['HMI_ATTENTION', 'HMI_REPORT']);
+
+export function applyAlerts(e: RobotAlerts, code: string, d: any, now: number): void {
+  if (code === 'ROBOT_PRESENCE' && typeof d.estop_latched === 'boolean') e.estopLatched = d.estop_latched;
+  if (code === 'EMERGENCY_STOP') { e.estopLatched = d.latched !== false; e.estopReleasedAt = undefined; }
+  if (code === 'ESTOP_RESET') { if (e.estopLatched) e.estopReleasedAt = now; e.estopLatched = false; }
+  if (code === 'HMI_ATTENTION') {
+    e.attention = d.active === true && (d.reason === 'PICKUP_TIMEOUT' || d.reason === 'IDENTITY_BLOCKED')
+      ? { sequence: Number(d.sequence), reason: d.reason, at: Date.parse(d.timestamp) || now } : undefined;
+  }
+  if (code === 'ROBOT_STUCK') e.stuck = { reason: typeof d.reason === 'string' ? d.reason.slice(0, 200) : '', at: now };
+  if (code === 'GOAL_COMPLETE') { e.stuck = undefined; e.estopReleasedAt = undefined; }
+  if (code === 'ACK' && ['ENQUEUED', 'ACCEPTED', 'RESUMED', 'RETURNING_HOME'].includes(d.status) &&
+      ['OP', 'MOVE', 'INTERRUPT_CANCEL', 'INTERRUPT_CONFIRM'].includes(d.command_id)) { e.stuck = undefined; e.estopReleasedAt = undefined; }
+}
+
 export function formatBatteryVoltage(voltage: number | null | undefined, locale: string): string {
   return voltage == null ? '—' : `${voltage.toLocaleString(locale, { maximumFractionDigits: 3 })} V`;
 }

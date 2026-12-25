@@ -13,7 +13,7 @@ import { randomBytes } from 'crypto';
 import WebSocket from 'ws';
 import { wsBackendUrl, wsAuthToken } from './ws-config.server';
 import { getSession } from './ws-session';
-import { applyBootStatus, reportedBatteryVoltage, reportedRobotMode } from './robot-roster';
+import { applyBootStatus, applyAlerts, batteryFrameVoltage, GATEWAY_FRAMES, type RobotAlerts, reportedRobotMode } from './robot-roster';
 
 // ---- channel matching (mirror medical-ws/src/core/channels.js) ----
 export type Channel = { kind: 'all' | 'ward' | 'delivery' | 'robot'; code?: string };
@@ -33,9 +33,10 @@ function matches(item: any, channels: Channel[]): boolean {
 }
 
 // ---- roster cache (dari uplink robot: READY/POSITION/BATTERY/ERROR) ----
-export interface RosterEntry { robot_id: string; lastCode: string; lastSeen: number; status: string; online?: boolean; mode?: string; position: any; battery: number | null; batteryVoltage?: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; freshness?: 'FRESH' | 'STALE' | 'UNKNOWN'; sessionEpoch?: number; gatewayReceiveSequence?: number; sourceTimestamp?: string | null; gatewayReceivedAt?: string; }
+export interface RosterEntry extends RobotAlerts { robot_id: string; lastCode: string; lastSeen: number; status: string; online?: boolean; mode?: string; position: any; battery: number | null; batteryVoltage?: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; freshness?: 'FRESH' | 'STALE' | 'UNKNOWN'; sessionEpoch?: number; gatewayReceiveSequence?: number; sourceTimestamp?: string | null; gatewayReceivedAt?: string; }
 
-const ROBOT_STATE_CODES = new Set(['ROBOT_PRESENCE', 'READY', 'MODE', 'MAPPING_STATUS', 'POSITION', 'BATTERY']);
+const ROBOT_STATE_CODES = new Set(['ROBOT_PRESENCE', 'READY', 'MODE', 'MAPPING_STATUS', 'POSITION', 'BATTERY',
+  'EMERGENCY_STOP', 'ESTOP_RESET', 'HMI_ATTENTION', 'ROBOT_STUCK', 'GOAL_COMPLETE', 'ACK']);
 
 // ---- state relay di globalThis ----
 // Next (dev & prod) mem-bundle tiap route terpisah → module instance ws-relay
@@ -78,6 +79,11 @@ function trackRoster(frame: any): boolean {
   if (typeof id !== 'string' || !id) return false;
   const e: RosterEntry = state.roster.get(id) ?? { robot_id: id, lastCode: frame.code, lastSeen: 0, status: 'UNKNOWN', position: null, battery: null };
   const d = frame.data || {};
+  if (GATEWAY_FRAMES.has(frame.code) || (d.source === 'GATEWAY' && ['EMERGENCY_STOP', 'ESTOP_RESET'].includes(frame.code))) {
+    applyAlerts(e, frame.code, d, Date.now());
+    state.roster.set(id, e); // lastSeen/status sengaja tidak diubah
+    return true;
+  }
   const epoch = d.sessionEpoch;
   const sequence = d.gatewayReceiveSequence;
   const validEpoch = Number.isSafeInteger(epoch) && epoch > 0;
@@ -100,6 +106,7 @@ function trackRoster(frame: any): boolean {
   if (frame.code === 'ROBOT_PRESENCE') {
     // Presence tidak ikut guard urutan telemetri (tidak membawa sequence); hanya mengatur status tersambung/putus.
     e.lastSeen = Date.now();
+    applyAlerts(e, frame.code, d, e.lastSeen);
     if (typeof d.online === 'boolean') e.online = d.online;
     if (d.online === false) {
       e.status = 'OFFLINE';
@@ -113,13 +120,14 @@ function trackRoster(frame: any): boolean {
   if (Number.isSafeInteger(sequence) && sequence > 0) e.gatewayReceiveSequence = sequence;
   e.lastCode = frame.code;
   e.lastSeen = Date.now();
+  applyAlerts(e, frame.code, d, e.lastSeen);
   e.freshness = d.freshness === 'UNKNOWN' ? 'UNKNOWN' : 'FRESH';
   e.sourceTimestamp = typeof d.sourceTimestamp === 'string' ? d.sourceTimestamp : null;
   e.gatewayReceivedAt = typeof d.gatewayReceivedAt === 'string' ? d.gatewayReceivedAt : undefined;
   if (frame.code === 'POSITION') e.position = d;
   if (frame.code === 'BATTERY') {
     e.battery = d.battery_percent ?? d.battery ?? null;
-    e.batteryVoltage = reportedBatteryVoltage(d.voltage);
+    e.batteryVoltage = batteryFrameVoltage(d);
   }
   applyBootStatus(e, frame.code, d);
   // READY robot_api dikirim berkala sejak boot; selama diagnostic belum lolos, status persiapan diutamakan.

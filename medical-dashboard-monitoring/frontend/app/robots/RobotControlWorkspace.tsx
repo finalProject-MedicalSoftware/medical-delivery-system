@@ -14,7 +14,7 @@ import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import { useLanguage } from '../components/LanguageProvider';
 import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, ArrowUpLeft, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Square } from 'lucide-react';
 import { useApp } from '../components/AppShell';
-import { countOnlineRobots, applyBootStatus, formatBatteryVoltage, reportedBatteryVoltage, reportedRobotMode } from '../lib/robot-roster';
+import { countOnlineRobots, applyBootStatus, formatBatteryVoltage, batteryFrameVoltage, GATEWAY_FRAMES, reportedRobotMode } from '../lib/robot-roster';
 import { csrfHeaders } from '../lib/csrf';
 import MappingPanel from './MappingPanel';
 
@@ -32,6 +32,8 @@ const SPEEDS = { slow: 0.5, normal: 1 } as const;
 function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
   const id = f?.data?.robot_id;
   if (typeof id !== 'string' || !id) return list;
+  // Frame buatan gateway/tablet bukan telemetri robot: jangan membuat robot tampak tersambung.
+  if (GATEWAY_FRAMES.has(f.code) || f.data.source === 'GATEWAY') return list;
   const old = list.find((x) => x.robot_id === id);
   const d = f.data || {};
   const differentSession = Number.isSafeInteger(d.sessionEpoch) && old?.sessionEpoch !== d.sessionEpoch;
@@ -49,7 +51,7 @@ function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
     initSince: old?.initSince,
   };
   if (f.code === 'POSITION') next.position = d;
-  if (f.code === 'BATTERY') next.batteryVoltage = reportedBatteryVoltage(d.voltage);
+  if (f.code === 'BATTERY') next.batteryVoltage = batteryFrameVoltage(d);
   applyBootStatus(next, f.code, d);
   if (next.diag === 'INITIALIZING' && !next.initSince) next.initSince = Date.now();
   if (next.diag !== 'INITIALIZING') next.initSince = undefined;

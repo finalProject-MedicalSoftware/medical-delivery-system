@@ -61,7 +61,7 @@ export default function MapViewer({
 }: MapViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const { telemetry } = useApp();
+  const { telemetry, selectedRobotId } = useApp();
   const { dict } = useLanguage();
 
   const [imgElement, setImgElement] = useState<HTMLImageElement | null>(null);
@@ -430,15 +430,17 @@ export default function MapViewer({
 
       // Badge
       ctx.font = 'bold 10px sans-serif';
+      const label = telemetry.robotId || selectedRobotId || 'Robot';
+      const labelWidth = Math.max(48, ctx.measureText(label).width + 12);
       ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
-      ctx.fillRect(-24, -32, 48, 16);
+      ctx.fillRect(-labelWidth / 2, -32, labelWidth, 16);
       ctx.strokeStyle = '#EC1C24';
       ctx.lineWidth = 1;
-      ctx.strokeRect(-24, -32, 48, 16);
+      ctx.strokeRect(-labelWidth / 2, -32, labelWidth, 16);
       ctx.fillStyle = '#EC1C24';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('NEVO-01', 0, -24);
+      ctx.fillText(label, 0, -24);
 
       ctx.restore();
     }
@@ -454,6 +456,8 @@ export default function MapViewer({
     waypoints,
     selectedWaypointId,
     robotPose,
+    telemetry.robotId,
+    selectedRobotId,
     showGrid,
     showLabels,
     rosToCanvasCoords,

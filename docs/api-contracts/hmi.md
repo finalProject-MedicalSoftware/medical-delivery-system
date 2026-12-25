@@ -468,3 +468,15 @@ Sinyal tetap lewat gateway (frame `CALL_*` yang sama, media WebRTC peer-to-peer)
 Perilaku tablet: selalu mengangkat otomatis (setelan "jawab otomatis" diabaikan), tidak ada tombol untuk pasien,
 mikrofon hanya menyala selama panggilan dengan peredam gema, tanpa rekaman. Layar: wajah robot penuh, mulut bergerak
 saat suara perawat terdengar (deteksi level suara, bukan pengenalan ucapan), papan nama perawat + durasi, meter mikrofon.
+
+### Tambahan 2026-12-25: permintaan bantuan, lewati pasien, kunci henti darurat
+- `HMI_ATTENTION {robot_id, sequence, reason:"PICKUP_TIMEOUT"|"IDENTITY_BLOCKED", active}`: tablet terpasang → gateway → semua UI + backend
+  (catatan peristiwa misi). `sequence` = urutan manifest (`BRIEF.sequence`), bukan nomor goal robot. Tidak dikirim ke robot dan tidak mengubah status misi/SIMRS.
+  Kirim `active:true` saat obat belum diambil 120 dtk atau gelang dua kali tidak cocok, `active:false` saat selesai; diulang saat sambungan pulih.
+- "Obat tidak diserahkan, robot lanjut" (perawat): `PICKUP_CONFIRM {collected:false, method:"NURSE_SKIP"}`. Mode putar: lepas goal ganjil
+  (`ROTATE_ADVANCE`), tunggu `GOAL_COMPLETE` goal genap, baru lepas goal genap. Backend mengirim `NOT_COLLECTED` ke SIMRS.
+- Lewati scan, konfirmasi serah manual, dan lewati pasien selalu meminta PIN walau PIN Mode Perawat dimatikan.
+- Selama kunci gateway aktif, "Henti darurat sudah ditangani" tidak menutup layar merah. Setelah dilepas, pelayanan yang terpotong dipulihkan
+  (maks 30 menit): penjelasan diulang dengan scan gelang, atau kembali ke layar ambil obat. Lewat 30 menit, atau bila pasien sedang dilewati,
+  tablet menampilkan "Menunggu perawat" dan robot baru dilepas setelah perawat menekan "Obat tidak diserahkan, robot lanjut" lagi.
+  `GOAL_COMPLETE`/`BRIEF` selama layar merah tetap dicatat. `ACK INTERRUPT_CONFIRM RETURNING_HOME` mengakhiri pelayanan di bed itu.

@@ -11,6 +11,7 @@ const { uiFrame, commandFrames } = require('../core/robot-frames');
 const { normalizeHmiReport } = require('../core/hmi-report');
 const path = require('path');
 const { DeviceRegistry, safeEqual } = require('../core/devices');
+const { EstopLatch } = require('../core/estop-latch');
 
 // Registry pairing tablet (kontrak robot-ws-tifa.md §3a). Dibuat saat pertama dipakai agar
 // impor modul (self-check) tidak menyentuh berkas.
@@ -21,6 +22,15 @@ function devices() {
   }
   return deviceRegistry;
 }
+
+// Kunci henti darurat (§5c), satu direktori dengan DEVICES_FILE agar ikut volume yang sama.
+let estopLatch = null;
+function latch() {
+  if (!estopLatch) estopLatch = new EstopLatch(path.join(path.dirname(path.resolve(config.DEVICES_FILE)), 'estop.json'));
+  return estopLatch;
+}
+// Permintaan bantuan tablet yang masih terbuka (HMI_ATTENTION): dikirim ulang ke UI yang baru tersambung.
+const openAttention = new Map(); // robotId -> frame
 const tokenPrefix = (t) => `${String(t).slice(0, 4)}…`; // aturan 7: token di log hanya prefix 4 karakter
 
 const teleopCfg = () => ({ maxLinear: config.TELEOP_MAX_LINEAR, maxAngular: config.TELEOP_MAX_ANGULAR });
@@ -81,6 +91,11 @@ async function handleSI(socket, data) {
     logger.info(`[Router] robot cocok dengan registry, identitas fisik belum terautentikasi: ${data.robot_id}`);
     send(socket, { code: 'ACK_SOFT', data: { robot_id: data.robot_id, authenticated: false, timestamp: new Date().toISOString() } });
     broadcastToUis(presenceFrame(data.robot_id, true, sessionManager.get(socket)), data.robot_id);
+    // Robot tersambung lagi saat masih terkunci: henti yang tadi mungkin tidak sampai, kirim ulang.
+    if (latch().has(data.robot_id)) {
+      emergencyFrames(data.robot_id, { reason: 'ESTOP_LATCHED' }).forEach((f) => send(socket, f));
+      logger.warn(`[Router] ${data.robot_id} tersambung saat henti darurat terkunci: frame henti dikirim ulang`);
+    }
     return;
   }
   if (data.type === 'UI') {
@@ -130,6 +145,8 @@ async function handleSI(socket, data) {
       const rs = sessionManager.get(sessionManager.getRobot(robotId));
       if (rs) send(socket, presenceFrame(robotId, true, rs));
     }
+    for (const [robotId, info] of latch().entries()) send(socket, estopFrame(robotId, info.reason, info.by));
+    for (const frame of openAttention.values()) send(socket, frame);
     return;
   }
   send(socket, { code: 'ERROR', data: { error: 'INVALID_SI', message: 'type wajib ROBOT atau UI' } });
@@ -233,6 +250,7 @@ async function handleUplink(socket, msg) {
   if (sessionManager.getRobot(robotId) !== socket) return;
   broadcastToUis(enriched, robotId);
   backendEvents.forward(enriched);
+  if (msg.code === 'GOAL_COMPLETE') clearAttention(robotId); // robot sudah pindah tujuan/berputar: permintaan lama tidak berlaku
 }
 
 /** Relay uplink robot ke sesi UI: sesi SI-UI menerima SEMUA (by identity),
@@ -321,6 +339,7 @@ function presenceFrame(robotId, online, session) {
     // Tanpa gatewayReceiveSequence: urutan itu milik frame telemetri; presence yang menyalipnya membuat BATTERY/POSITION ditolak relay sebagai basi.
     data: { robot_id: robotId, online, timestamp: new Date().toISOString(),
       sessionEpoch: session ? session.sessionEpoch : undefined,
+      estop_latched: latch().has(robotId),
       freshness: 'UNKNOWN', device_authenticated: false }
   };
 }
@@ -348,7 +367,7 @@ const DOWNLINK_CODES = new Set([
   'PICKUP_CONFIRM',
   // HMI tablet -> robot (bukan gerak): selesai menjelaskan obat, status video call
   'PRESENT_DONE', 'CALL_STATE',
-  // Stop darurat perangkat lunak (pola TIFA): EMERGENCY_STOP selalu lolos; ESTOP_RESET ikut gate gerak.
+  // Stop darurat perangkat lunak (pola TIFA): EMERGENCY_STOP selalu lolos dan mengunci; ESTOP_RESET melepas kunci.
   'EMERGENCY_STOP', 'ESTOP_RESET'
 ]);
 const NON_MOTION_CODES = new Set(['PRESENT_DONE', 'CALL_STATE']);
@@ -400,17 +419,74 @@ async function handleHmiReport(socket, msg) {
   send(socket, { code: 'HMI_REPORT_ACK', data: { robot_id: target, sequence: norm.report.sequence, message_id: frame.message_id } });
 }
 
+/** Siaran henti darurat ke UI; `latched` = gateway menolak perintah gerak sampai ESTOP_RESET. */
+function estopFrame(robotId, reason, by) {
+  return { code: 'EMERGENCY_STOP', data: { robot_id: robotId, reason: reason || 'WEB', source: 'GATEWAY', latched: latch().has(robotId), from_ui: by, timestamp: new Date().toISOString() } };
+}
+
+const ATTENTION_REASONS = new Set(['PICKUP_TIMEOUT', 'IDENTITY_BLOCKED']);
+
+function clearAttention(robotId) {
+  const open = openAttention.get(robotId);
+  if (!open) return;
+  openAttention.delete(robotId);
+  broadcastToUis({ ...open, message_id: generateMessageId(), data: { ...open.data, active: false, timestamp: new Date().toISOString() } }, robotId);
+}
+
+/**
+ * HMI_ATTENTION dari tablet terpasang: perawat diminta datang (obat belum diambil / gelang tidak cocok).
+ * Tidak dikirim ke robot dan tidak menggerakkan apa pun. Disiarkan ke UI dan dicatat backend sebagai peristiwa misi.
+ */
+function handleHmiAttention(socket, session, msg) {
+  if (session.identity.auth !== 'device') return send(socket, { code: 'ERROR', data: { error: 'DEVICE_SESSION_REQUIRED' } });
+  const target = resolveTarget(msg);
+  const d = msg.data || {};
+  if (!target) return send(socket, { code: 'ERROR', data: { error: 'ROBOT_ID_REQUIRED' } });
+  if (!Number.isInteger(d.sequence) || d.sequence < 1 || d.sequence > 1000 || !ATTENTION_REASONS.has(d.reason) || typeof d.active !== 'boolean') {
+    return send(socket, { code: 'ERROR', data: { error: 'INVALID_ATTENTION', robot_id: target } });
+  }
+  if (!d.active) return clearAttention(target);
+  const frame = { code: 'HMI_ATTENTION', message_id: generateMessageId(),
+    data: { robot_id: target, sequence: d.sequence, reason: d.reason, active: true, source: 'HMI', timestamp: new Date().toISOString() } };
+  const prev = openAttention.get(target);
+  openAttention.set(target, frame);
+  broadcastToUis(frame, target);
+  if (!prev || prev.data.sequence !== d.sequence || prev.data.reason !== d.reason) backendEvents.forward(frame); // satu catatan per kejadian
+}
+
+/**
+ * ESTOP_RESET melepas kunci walau robot offline atau gate gerak mati (melepas kunci bukan perintah gerak).
+ * Tablet tidak boleh melepas: hanya sesi token bersama, yang peran OPERATOR-nya diperiksa BFF.
+ */
+async function handleEstopReset(socket, session, target) {
+  if (session.identity.auth === 'device') {
+    return send(socket, { code: 'ERROR', data: { error: 'ESTOP_RESET_OPERATOR_ONLY', robot_id: target } });
+  }
+  latch().release(target);
+  logger.warn(`[Router] ESTOP_RESET ${target} oleh ${session.identity.id}`);
+  broadcastToUis({ code: 'ESTOP_RESET', data: { robot_id: target, source: 'GATEWAY', from_ui: session.identity.id, timestamp: new Date().toISOString() } }, target);
+  let delivered = false;
+  if (config.ALLOW_ROBOT_MOTION && (await registry.lookup(target)).ok) {
+    const sock = sessionManager.getRobot(target);
+    // STOP baru bisa masuk selama lookup: jangan kirim reset yang sudah basi.
+    if (sock && !latch().has(target)) delivered = send(sock, { code: 'ESTOP_RESET', data: { robot_id: target } });
+  }
+  send(socket, { code: 'DOWNLINK_SENT', data: { robot_id: target, sent: 'ESTOP_RESET', outcome: delivered ? 'SENT_UNCONFIRMED' : 'LATCH_RELEASED' } });
+}
+
 async function handleUIDownlink(socket, msg) {
   const session = sessionManager.get(socket);
   if (!session || !session.identity || session.identity.type !== 'UI') {
     return send(socket, { code: 'ERROR', data: { error: 'UI_SESSION_REQUIRED', message: 'Downlink hanya dari sesi SI UI' } });
   }
   if (msg.code === 'HMI_REPORT') return handleHmiReport(socket, msg);
+  if (msg.code === 'HMI_ATTENTION') return handleHmiAttention(socket, session, msg);
   if (!DOWNLINK_CODES.has(msg.code)) {
     return send(socket, { code: 'ERROR', data: { error: 'CODE_NOT_ALLOWED', message: `Kode downlink tidak diizinkan: ${msg.code}` } });
   }
   const target = resolveTarget(msg);
   if (!target) return send(socket, { code: 'ERROR', data: { error: 'ROBOT_ID_REQUIRED' } });
+  if (msg.code === 'ESTOP_RESET') return handleEstopReset(socket, session, target);
   if (!config.ALLOW_ROBOT_MOTION && !NON_MOTION_CODES.has(msg.code) && !isTargetedStop(msg.code, msg.data)) {
     return send(socket, { code: 'ERROR', data: { error: 'DEVICE_AUTH_UNAVAILABLE' } });
   }
@@ -423,7 +499,10 @@ async function handleUIDownlink(socket, msg) {
   // E-stop dari web/tablet juga diumumkan ke semua sesi UI (tablet HMI menampilkan layar henti darurat),
   // karena robot asli tidak memantulkan status henti (belum ada handler EMERGENCY_STOP, rencana R2).
   if (msg.code === 'EMERGENCY_STOP') {
-    broadcastToUis({ code: 'EMERGENCY_STOP', data: { robot_id: target, reason: typeof msg.data?.reason === 'string' ? msg.data.reason.slice(0, 80) : 'WEB', source: 'GATEWAY', from_ui: session.identity.id, timestamp: new Date().toISOString() } }, target);
+    const reason = typeof msg.data?.reason === 'string' ? msg.data.reason.slice(0, 80) : 'WEB';
+    // Kunci dipasang sebelum cek offline: robot yang sedang putus tetap terkunci saat kembali.
+    latch().set(target, { reason, by: session.identity.id, at: new Date().toISOString() });
+    broadcastToUis(estopFrame(target, reason, session.identity.id), target);
   }
   const sock = sessionManager.getRobot(target);
   if (!sock) return send(socket, { code: 'ERROR', data: { error: 'ROBOT_OFFLINE', robot_id: target } });
@@ -434,9 +513,19 @@ async function handleUIDownlink(socket, msg) {
   }
   const frame = uiFrame(msg.code, { ...msg.data, robot_id: target }, teleopCfg());
   if (!frame) return send(socket, { code: 'ERROR', data: { error: 'INVALID_PARAMS', robot_id: target } });
+  // Diperiksa tepat sebelum kirim (setelah lookup): STOP yang masuk belakangan tetap menang.
+  if (latch().has(target) && !stopFrame && msg.code !== 'INTERRUPT' && !NON_MOTION_CODES.has(msg.code)) {
+    return send(socket, { code: 'ERROR', data: { error: 'ESTOP_LATCHED', robot_id: target, sent: msg.code } });
+  }
   const delivered = send(sock, frame);
-  // Reset E-stop: robot asli tidak me-restart stack (tanpa INIT), jadi tablet diberi tahu agar kembali ke wajah biasa.
-  if (delivered && msg.code === 'ESTOP_RESET') broadcastToUis({ code: 'ESTOP_RESET', data: { robot_id: target, source: 'GATEWAY', from_ui: session.identity.id, timestamp: new Date().toISOString() } }, target);
+  if (delivered && msg.code === 'PICKUP_CONFIRM') {
+    clearAttention(target);
+    // Backend tidak melihat downlink UI. Hanya tablet terpasang yang boleh jadi sumber catatan pengambilan obat.
+    if (session.identity.auth === 'device' && Number.isInteger(msg.data?.sequence)) {
+      backendEvents.forward({ code: 'PICKUP_CONFIRM', message_id: generateMessageId(), data: { robot_id: target, sequence: msg.data.sequence,
+        collected: msg.data.collected !== false, method: typeof msg.data.method === 'string' ? msg.data.method.slice(0, 40) : 'UNKNOWN', source: 'HMI', timestamp: new Date().toISOString() } });
+    }
+  }
   if (delivered && msg.code === 'MAPPING_FLAG' && frame.data && typeof frame.data.goal_name === 'string') pendingFlagLabel.set(target, frame.data.goal_name.slice(0, 80));
   send(socket, {
     code: isTargetedStop(msg.code, msg.data) ? 'STOP_DELIVERY' : 'DOWNLINK_SENT',
@@ -465,11 +554,14 @@ async function deliverRobotCommand(envelope) {
       (data.command !== 'CMD_TELEOP_DRIVE' || !data.params || data.params.linear !== 0 || data.params.angular !== 0)) {
     return { accepted: false, reason: 'DEVICE_AUTH_UNAVAILABLE' };
   }
+  const zeroTeleop = data.command === 'CMD_TELEOP_DRIVE' && data.params?.linear === 0 && data.params?.angular === 0;
+  if (latch().has(robotId) && !zeroTeleop) return { accepted: false, reason: 'ESTOP_LATCHED' };
   const socket = sessionManager.getRobot(robotId);
   if (socket) {
     let sent = send(socket, built.frames[0]);
+    if (sent && data.command === 'CMD_DISPATCH_OP') clearAttention(robotId);
     // Frame berikutnya (mis. INTERRUPT lalu INTERRUPT_CONFIRM) diberi jeda agar robot sempat berpindah mode.
-    built.frames.slice(1).forEach((f, i) => setTimeout(() => send(socket, f), 400 * (i + 1)));
+    built.frames.slice(1).forEach((f, i) => setTimeout(() => { if (!latch().has(robotId)) send(socket, f); }, 400 * (i + 1)));
     return { accepted: sent, reason: sent ? 'SENT_UNCONFIRMED' : 'ROBOT_OFFLINE',
       sessionEpoch: sessionManager.get(socket)?.sessionEpoch };
   }
@@ -571,4 +663,4 @@ async function handleIncoming(socket, rawData) {
 }
 
 module.exports = { handleIncoming, handleDisconnect, broadcastPresence, sendError, send, deliverRobotCommand, deliverHmiBrief, deliverHmiRoute, pairing,
-  _internal: { setDeviceRegistry: (r) => { deviceRegistry = r; } } };
+  _internal: { setDeviceRegistry: (r) => { deviceRegistry = r; }, setEstopLatch: (l) => { estopLatch = l; } } };

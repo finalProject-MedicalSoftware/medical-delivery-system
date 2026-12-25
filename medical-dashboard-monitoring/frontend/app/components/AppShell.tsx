@@ -16,6 +16,8 @@ import LanguageSwitcher from './LanguageSwitcher';
 import UserDropdown from './UserDropdown';
 import EmergencyStopButton from './EmergencyStopButton';
 import ReturnHomeButton from './ReturnHomeButton';
+import RobotAttentionBanner from './RobotAttentionBanner';
+import type { RobotAlerts } from '../lib/robot-roster';
 import { NevoBrand } from './NevoUI';
 
 export interface RobotTelemetry {
@@ -60,10 +62,10 @@ interface AppContextType {
   logout: () => Promise<void>;
   telemetry: RobotTelemetry;
   robots: RobotTelemetry[];
-  robotFrames: {
+  robotFrames: (RobotAlerts & {
     robot_id: string; online?: boolean; mode?: string; status?: string; batteryVoltage?: number | null; gatewayReceivedAt?: string;
     position?: { x?: number; y?: number; yaw?: number; gatewayReceivedAt?: string } | null;
-  }[];
+  })[];
   selectedRobotId: string;
   selectRobot: (robotId: string) => void;
   selectedRobotConnected: boolean;
@@ -555,6 +557,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               <UserDropdown username={user.username} role={user.role} onLogoutClick={logout} />
             </div>
           </header>
+          <RobotAttentionBanner robots={robotFrames} role={role} />
           <main id="main-content" className="nevo-main flex-1 overflow-y-auto">{children}</main>
         </div>
       </div>
