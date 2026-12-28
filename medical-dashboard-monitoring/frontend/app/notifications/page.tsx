@@ -6,7 +6,8 @@ import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
 import { PageHeading } from '../components/NevoUI';
 import Pagination, { boundedPage, PAGE_SIZE } from '../components/Pagination';
-import { hmiReportCsv, seconds, type HmiReport } from '../lib/hmi-report';
+import { hmiReportCsv, seconds, wib, type HmiReport } from '../lib/hmi-report';
+import { missionRecapCsv, summarize, type MissionRecap } from '../lib/mission-recap';
 import { missionStatusLabel } from '../lib/mission-status';
 import { toast } from '../components/Feedback';
 
@@ -27,6 +28,7 @@ export default function NotificationsPage() {
   const [events, setEvents] = useState<Activity[] | null>(null);
   const [calls, setCalls] = useState<Call[] | null>(null);
   const [reports, setReports] = useState<HmiReport[] | null>(null);
+  const [recap, setRecap] = useState<MissionRecap[] | null>(null);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState(false);
   const t = (id: string, en: string) => language === 'id' ? id : en;
@@ -62,6 +64,15 @@ export default function NotificationsPage() {
     return () => { mounted = false; window.clearInterval(timer); };
   }, [request, tab]);
 
+  useEffect(() => {
+    if (tab !== 'activity') return;
+    let mounted = true;
+    // Ringkasan hanya pelengkap: bila gagal dimuat, daftar log tetap tampil.
+    request('missions/recap').then(rows => { if (mounted && Array.isArray(rows)) setRecap(rows); }).catch(() => undefined);
+    return () => { mounted = false; };
+  }, [request, tab]);
+
+  const summary = recap && summarize(recap);
   const query = search.trim().toLocaleLowerCase(locale);
   const eventLabel = (value: string) => value === 'SUCCEEDED'
     ? t('Navigasi selesai', 'Navigation completed') : missionStatusLabel(value, dict);
@@ -91,15 +102,14 @@ export default function NotificationsPage() {
     r.nurseCalled ? t('memanggil perawat', 'nurse called') : null,
     r.teachbackAsked ? (r.teachbackCorrect ? t('cek pemahaman benar', 'teach-back correct') : t('cek pemahaman salah', 'teach-back incorrect')) : null,
   ].filter(Boolean).join(' · ');
-  const exportCsv = async () => {
+  const exportCsv = async (path: string, name: string, toText: (rows: any[]) => string) => {
     setExporting(true);
     try {
-      const rows = await request('hmi-reports?limit=1000');
+      const rows = await request(path);
       if (!Array.isArray(rows)) throw new Error('Unexpected report response');
-      // BOM agar Excel membaca UTF-8
-      const url = URL.createObjectURL(new Blob(['\ufeff', hmiReportCsv(rows as HmiReport[])], { type: 'text/csv;charset=utf-8' }));
+      const url = URL.createObjectURL(new Blob([toText(rows)], { type: 'text/csv;charset=utf-8' }));
       const a = document.createElement('a');
-      a.href = url; a.download = `interaksi-pasien-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+      a.href = url; a.download = `${name}-${wib(new Date().toISOString())!.slice(0, 10)}.csv`; a.click();
       URL.revokeObjectURL(url);
     } catch {
       toast(t('CSV gagal dibuat. Coba lagi.', 'Could not create the CSV. Try again.'), 'error');
@@ -121,10 +131,16 @@ export default function NotificationsPage() {
           {status && !availableStatuses.includes(status) && <option value={status}>{eventLabel(status)}</option>}
           {availableStatuses.map(value => <option key={value} value={value}>{eventLabel(value)}</option>)}
         </select>
+        <button type="button" className="btn-secondary px-4 text-sm font-semibold" disabled={exporting || !recap?.length} onClick={() => void exportCsv('missions/recap', 'rekap-pengiriman', missionRecapCsv)}>{t('Unduh rekap CSV', 'Download recap CSV')}</button>
       </div>}
+      {tab === 'activity' && summary && summary.total > 0 && <p className="mb-3 text-sm">
+        {t(`${summary.total} pengiriman robot: ${summary.arrived} tiba, ${summary.cancelled} dibatalkan, ${summary.failed} gagal.`,
+          `${summary.total} robot deliveries: ${summary.arrived} arrived, ${summary.cancelled} cancelled, ${summary.failed} failed.`)}
+        {summary.averageSeconds != null && ` ${t('Rata-rata waktu ke tujuan pertama', 'Average time to the first stop')} ${duration(summary.averageSeconds)}.`}
+      </p>}
       {tab === 'interactions' && <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm">{t('Tanpa nama dan nomor rekam medis. Konfirmasi di tablet bukan bukti obat sudah diminum.', 'No names or medical record numbers. Tablet confirmation is not proof that the medication was taken.')}</p>
-        <button type="button" className="btn-secondary px-4 text-sm font-semibold" disabled={exporting || !reports?.length} onClick={() => void exportCsv()}>{t('Unduh CSV', 'Download CSV')}</button>
+        <button type="button" className="btn-secondary px-4 text-sm font-semibold" disabled={exporting || !reports?.length} onClick={() => void exportCsv('hmi-reports?limit=1000', 'interaksi-pasien', hmiReportCsv)}>{t('Unduh CSV', 'Download CSV')}</button>
       </div>}
       {error && <p role="alert" className="text-error">{t('Log tidak dapat diperbarui.', 'The log could not be refreshed.')}</p>}
       {!list && !error && <p role="status">{dict.common.loading}</p>}

@@ -236,6 +236,21 @@ public class MissionApi {
                 "ORDER BY e.happened_at DESC, e.id DESC LIMIT 100");
     }
 
+    /** Rekap uji: satu baris per tujuan, digabung dengan hasil interaksi di tablet. Tanpa nama, MRN, atau isi resep. */
+    @GetMapping("/missions/recap")
+    public List<Map<String, Object>> getMissionRecap(@RequestParam(defaultValue = "1000") int limit) {
+        return db.queryForList("SELECT m.id AS \"missionId\", " + TRIP_NO + " AS \"tripNo\", m.room_code AS \"roomCode\", " +
+                "m.robot_id AS \"robotId\", m.manifest_sequence AS \"sequence\", m.status::text AS status, m.simulated, m.created_at AS \"createdAt\", " +
+                "(SELECT min(dc.compartment_no) FROM t_delivery_compartment dc WHERE dc.mission_id=m.id) AS \"compartmentNo\", " +
+                "(SELECT min(e.happened_at) FROM h_mission_event e WHERE e.mission_id=m.id AND e.status='EXECUTING') AS \"startedAt\", " +
+                "(SELECT min(e.happened_at) FROM h_mission_event e WHERE e.mission_id=m.id AND e.status='SUCCEEDED') AS \"arrivedAt\", " +
+                "(SELECT e.message FROM h_mission_event e WHERE e.mission_id=m.id ORDER BY e.happened_at DESC, e.id DESC LIMIT 1) AS \"note\", " +
+                "r.outcome, r.arrived_at AS \"tabletArrivedAt\", r.present_done_at AS \"presentDoneAt\", r.finished_at AS \"finishedAt\" " +
+                "FROM t_mission m LEFT JOIN h_hmi_report r ON r.mission_id=m.id " +
+                "WHERE m.mission_source IS DISTINCT FROM 'RETURN_HOME' ORDER BY m.created_at DESC, m.manifest_sequence DESC LIMIT ?",
+                Math.max(1, Math.min(limit, 1000)));
+    }
+
     @GetMapping("/manifests/{manifestId}")
     public Map<String, Object> getManifest(@PathVariable UUID manifestId) {
         List<Map<String, Object>> stops = db.query(MISSION_SELECT +
