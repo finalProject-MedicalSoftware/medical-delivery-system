@@ -37,6 +37,9 @@ CSV memakai jam WIB, pemisah titik koma, dan maksimal 1000 baris terbaru.
 
 - `detik_sejak_robot_berangkat` dihitung sejak robot memulai rute. Untuk tujuan ke-2 dan seterusnya, angka ini memuat
   waktu di tujuan sebelumnya. Untuk waktu tempuh murni, pakai baris dengan `urutan_tujuan` 1.
+- Di SIMRS, hasil ini muncul sebagai "Dikonfirmasi di Tablet" atau "Obat Tidak Diambil". Obat yang tidak diambil bisa
+  dikirim ulang setelah ditandai di dashboard SIMRS.
+- Layar menampilkan nama robot (NEVO); CSV tetap memuat ID robot (TFRB5).
 - "Dikonfirmasi diambil" berarti konfirmasi di tablet, bukan bukti obat sudah diminum.
 - Hasil tablet kosong berarti tablet tidak mengirim laporan untuk tujuan itu.
 - Kolom `simulasi` harus `tidak` untuk data uji robot.

@@ -20,7 +20,7 @@ function RobotPicker({ robots, selectedRobotId, selectRobot }: {
   const selectedIndex = robots.findIndex((robot) => robot.robotId === selectedRobotId);
   const selected = robots[selectedIndex];
   const hasOptions = robots.length > 0;
-  const label = selected ? selected.model || selected.name || selected.robotId : (language === 'id' ? 'Pilih robot' : 'Select robot');
+  const label = selected ? selected.name || selected.model || selected.robotId : (language === 'id' ? 'Pilih robot' : 'Select robot');
 
   useEffect(() => {
     if (!open) return;
@@ -74,7 +74,7 @@ function RobotPicker({ robots, selectedRobotId, selectRobot }: {
           }
         }}>
         <Bot size={19} aria-hidden="true" />
-        <span><strong>{robot.model || robot.name || robot.robotId}</strong><small>{robot.robotId}{robot.status ? ` · ${robot.status}` : ''}</small></span>
+        <span><strong>{robot.name || robot.model || robot.robotId}</strong><small>{robot.robotId}{robot.status ? ` · ${robot.status}` : ''}</small></span>
         {robot.robotId === selectedRobotId && <span className="dashboard-robot-selected" aria-hidden="true" />}
       </button>)}
     </div>}

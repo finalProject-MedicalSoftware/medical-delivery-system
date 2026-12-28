@@ -6,6 +6,7 @@ import {
   DELIVERY_TRANSITIONS,
   ACTIVE_DELIVERY_STATUSES,
   MONITORING_ACTIVE_STATUSES,
+  SENDABLE_WHERE,
   isMonitoringVisible,
   PRESCRIPTION_STATUS_LABELS,
   deliveryStatusLabel,
@@ -41,8 +42,8 @@ describe("lib/delivery-status", () => {
   it("HANDOVER_CONFIRMED hanya bisa dicapai dari ARRIVED_AT_ROOM", () => {
     for (const [from, targets] of Object.entries(DELIVERY_TRANSITIONS)) {
       if (from === "ARRIVED_AT_ROOM") {
-        // dari tiba: serah terima (manusia, QR), obat tidak diambil (timeout robot), atau kirim ulang
-        expect(targets).toEqual(["HANDOVER_CONFIRMED", "NOT_COLLECTED", "PENDING_INTEGRATION"]);
+        // dari tiba: serah terima (manusia, QR), hasil di tablet robot, atau kirim ulang
+        expect(targets).toEqual(["HANDOVER_CONFIRMED", "TABLET_CONFIRMED", "NOT_COLLECTED", "PENDING_INTEGRATION"]);
       } else {
         expect(targets).not.toContain("HANDOVER_CONFIRMED");
       }
@@ -93,9 +94,9 @@ describe("lib/delivery-status", () => {
 });
 
 describe("NOT_COLLECTED (obat tidak diambil)", () => {
-  it("terminal: tidak aktif, bukan sumber transisi, tetap terlihat monitoring", () => {
+  it("tidak aktif, hanya bisa dikirim ulang, tetap terlihat monitoring", () => {
     expect(ACTIVE_DELIVERY_STATUSES).not.toContain("NOT_COLLECTED");
-    expect(DELIVERY_TRANSITIONS.NOT_COLLECTED).toBeUndefined();
+    expect(DELIVERY_TRANSITIONS.NOT_COLLECTED).toEqual(["PENDING_INTEGRATION"]);
     expect(isMonitoringVisible("NOT_COLLECTED", true)).toBe(true);
   });
   it("hanya dicapai dari ARRIVED_AT_ROOM", () => {
@@ -105,5 +106,18 @@ describe("NOT_COLLECTED (obat tidak diambil)", () => {
   });
   it("berlabel operasional", () => {
     expect(DELIVERY_STATUS_LABELS.NOT_COLLECTED).toBe("Obat Tidak Diambil");
+  });
+});
+
+describe("TABLET_CONFIRMED (pengambilan dikonfirmasi di tablet)", () => {
+  it("bukan serah terima dan bukan pengantaran berjalan, tetapi boleh dikirim ulang", () => {
+    expect(ACTIVE_DELIVERY_STATUSES).not.toContain("TABLET_CONFIRMED");
+    expect(DELIVERY_TRANSITIONS.TABLET_CONFIRMED).toEqual(["PENDING_INTEGRATION"]);
+    expect(isMonitoringVisible("TABLET_CONFIRMED", true)).toBe(true);
+  });
+  it("daftar untuk misi memuatnya, dan obat tidak diambil hanya setelah ditindaklanjuti", () => {
+    const [open, uncollected] = SENDABLE_WHERE.OR;
+    expect(open).toMatchObject({ status: { in: [...ACTIVE_DELIVERY_STATUSES, "TABLET_CONFIRMED"] } });
+    expect(uncollected).toEqual({ status: "NOT_COLLECTED", notCollectedAckAt: { not: null } });
   });
 });

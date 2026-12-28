@@ -40,6 +40,7 @@ export function summarizeDeliveries(rows: ReportRow[]) {
   return {
     count: rows.length,
     completed: rows.filter((r) => r.status === "HANDOVER_CONFIRMED").length,
+    tabletConfirmed: rows.filter((r) => r.status === "TABLET_CONFIRMED").length,
     cancelled: rows.filter((r) => r.status === "CANCELLED").length,
     urgent: rows.filter((r) => r.priority === "URGENT").length,
     stat: rows.filter((r) => r.priority === "STAT").length,

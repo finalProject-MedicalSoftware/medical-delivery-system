@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { checkMonitoringToken } from "@/lib/monitoring";
 import type { Prisma } from "@prisma/client";
-import { ACTIVE_DELIVERY_STATUSES } from "@/lib/delivery-status";
+import { SENDABLE_WHERE } from "@/lib/delivery-status";
 import { robotEligibility } from "@/lib/robot-eligibility";
 
 /**
@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
     roomCode: { not: null },
     bedId: { not: null },
     prescriptions: { some: { deliveryRequests: { some: {
-      status: { in: ACTIVE_DELIVERY_STATUSES },
+      ...SENDABLE_WHERE,
       prescriptionItem: { verificationStatus: "APPROVED" },
     } } } },
     ...(query ? { OR: [
@@ -51,7 +51,7 @@ export async function GET(req: NextRequest) {
         prescriptions: {
           select: {
             deliveryRequests: {
-              where: { status: { in: ACTIVE_DELIVERY_STATUSES }, prescriptionItem: { verificationStatus: "APPROVED" } },
+              where: { ...SENDABLE_WHERE, prescriptionItem: { verificationStatus: "APPROVED" } },
               select: { requestCode: true, status: true, robotReason: true },
             },
           },

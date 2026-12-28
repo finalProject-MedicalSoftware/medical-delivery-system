@@ -41,9 +41,10 @@ export default async function LaporanPage({ searchParams }: { searchParams: Prom
       </nav>
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <dl className="grid divide-y divide-slate-200 sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+        <dl className="grid divide-y divide-slate-200 sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-5 lg:divide-x">
           {[
             ["Total pengantaran", s.count],
+            ["Dikonfirmasi di tablet", s.tabletConfirmed],
             ["Selesai (serah terima)", s.completed],
             ["Dibatalkan", s.cancelled],
             ["Mendesak / STAT", `${s.urgent} / ${s.stat}`],

@@ -209,8 +209,12 @@ public class MissionApi {
 
     @GetMapping("/missions")
     public List<Map<String, Object>> getMissions(@RequestParam(value = "limit", defaultValue = "50") int limit,
-                                                 @RequestParam(defaultValue = "false") boolean executingOnly) {
-        String filter = executingOnly
+                                                 @RequestParam(defaultValue = "false") boolean executingOnly,
+                                                 @RequestParam(defaultValue = "false") boolean activeOnly) {
+        // activeOnly = berjalan + yang masih menunggu robot; keduanya bisa dibatalkan perawat.
+        String filter = activeOnly
+                ? "WHERE m.status IN ('QUEUED','SUBMITTED','BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED','EXECUTING') AND m.mission_source IS DISTINCT FROM 'RETURN_HOME' "
+                : executingOnly
                 ? "WHERE m.status = 'EXECUTING' AND m.mission_source IS DISTINCT FROM 'RETURN_HOME' "
                 : "";
         List<Map<String, Object>> missions = db.query(MISSION_SELECT + filter + "ORDER BY m.created_at DESC LIMIT ?", MISSION_ROW, limit);

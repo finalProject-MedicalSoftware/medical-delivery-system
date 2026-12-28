@@ -5,6 +5,7 @@ import { Mic, MicOff, Phone, PhoneOff, Volume2 } from 'lucide-react';
 import { useApp } from './AppShell';
 import { useLanguage } from './LanguageProvider';
 import { csrfHeaders } from '../lib/csrf';
+import { robotLabel } from '../lib/robot-roster';
 
 type CallEvent = { seq: number; code: string; data: Record<string, unknown> };
 type EventView = { callId: string; state: string; latestSeq: number; events: CallEvent[] };
@@ -305,7 +306,7 @@ export default function VoiceCallPanel({ compact = false }: { compact?: boolean 
     {!compact && <p className="text-xs txt-sec">{t('Permintaan dari HMI tidak memulai panggilan otomatis. Perawat harus memilih Panggil Suara.', 'HMI requests require a nurse to start a voice call.')}</p>}
     {patientRequests.length === 0 && !requestError && <p className="text-xs txt-sec">{t('Belum ada permintaan aktif.', 'No active requests.')}</p>}
     {patientRequests.map((item) => <div key={item.requestId} className={compact ? 'nurse-request-row' : 'flex flex-wrap items-center justify-between gap-2 rounded-lg border border-base p-3 text-sm'}>
-      <div><span className="font-semibold">Robot {item.robotId}</span>
+      <div><span className="font-semibold">Robot {robotLabel(robots, item.robotId)}</span>
         <span className="block text-xs txt-sec">{item.locationLabel} · {new Date(item.createdAt).toLocaleString(locale)} · {item.state}</span></div>
       <div className="flex flex-wrap gap-2">
         {!compact && <button type="button" className="btn-secondary text-xs" onClick={() => setRobotId(item.robotId)}>{t('Lihat', 'View')}</button>}

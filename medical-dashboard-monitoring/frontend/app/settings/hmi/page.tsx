@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { PageHeading } from '../../components/NevoUI';
 import { useApp } from '../../components/AppShell';
 import { stepUp } from '../../lib/step-up';
+import { robotLabel } from '../../lib/robot-roster';
 import { csrfHeaders } from '../../lib/csrf';
 import { confirmDialog } from '../../components/Feedback';
 import { PairingPanel } from '../system/PairingPanel';
@@ -82,8 +83,8 @@ export default function HmiDevicesPage() {
   const act = async (device: Device, action: 'approve' | 'revoke') => {
     if (busy) return;
     const ok = await confirmDialog(action === 'approve'
-      ? { title: 'Setujui pairing?', message: `Bandingkan fingerprint berikut dengan yang tampil pada HMI FISIK:\n${device.fingerprint}\n\nRobot: ${device.robotId}. Apakah benar cocok?`, confirmText: 'Cocok, setujui' }
-      : { title: `Cabut perangkat ${device.deviceId}?`, message: `Seluruh sesi perangkat di robot ${device.robotId} akan dicabut.`, danger: true, confirmText: 'Cabut' });
+      ? { title: 'Setujui pairing?', message: `Bandingkan fingerprint berikut dengan yang tampil pada HMI FISIK:\n${device.fingerprint}\n\nRobot: ${robotLabel(robots, device.robotId)} (${device.robotId}). Apakah benar cocok?`, confirmText: 'Cocok, setujui' }
+      : { title: `Cabut perangkat ${device.deviceId}?`, message: `Seluruh sesi perangkat di robot ${robotLabel(robots, device.robotId)} akan dicabut.`, danger: true, confirmText: 'Cabut' });
     if (!ok) return;
     setBusy(true); setError(''); setMessage('');
     try {
@@ -131,7 +132,7 @@ export default function HmiDevicesPage() {
         <div className="flex items-center justify-between gap-3"><h2 className="font-semibold">Daftar perangkat</h2><button type="button" className="btn-secondary" disabled={busy} onClick={() => void load()}>Muat ulang</button></div>
         {devices.length === 0 && <p className="text-sm txt-sec">Belum ada perangkat terdaftar.</p>}
         <div className="grid gap-3">{devices.map((device) => <article key={device.deviceId} className="rounded-xl border border-base p-4 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-sm">{device.robotId}</strong><span className="text-xs font-semibold">{device.status}</span></div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-sm">{robotLabel(robots, device.robotId)} <span className="font-normal txt-sec">({device.robotId})</span></strong><span className="text-xs font-semibold">{device.status}</span></div>
           <p className="text-xs txt-sec break-all">ID: {device.deviceId}</p>
           <p className="text-xs txt-sec break-all">Fingerprint: <code className="font-mono">{device.fingerprint}</code></p>
           {device.status === 'PENDING' && <p className="text-xs txt-sec">{device.proofReady ? 'Bukti kunci baru tersedia. Tetap bandingkan fingerprint pada HMI fisik.' : 'Menunggu perangkat membuktikan kepemilikan kunci. Persetujuan belum tersedia.'}</p>}

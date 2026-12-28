@@ -63,3 +63,9 @@ export function applyBootStatus(e: { status: string; diag?: string; initMessage?
     e.initMessage = typeof d.error_message === 'string' ? d.error_message.slice(0, 200) : undefined;
   }
 }
+
+/** Nama robot dari registry untuk layar petugas; robot_id tetap dipakai pada data, CSV, dan halaman teknis. */
+export function robotLabel(robots: ReadonlyArray<{ robotId: string; name?: string }>, robotId: string | null | undefined): string {
+  if (!robotId) return '-';
+  return robots.find((robot) => robot.robotId === robotId)?.name?.trim() || robotId;
+}

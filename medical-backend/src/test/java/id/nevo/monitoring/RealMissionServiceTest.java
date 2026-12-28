@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
@@ -180,13 +181,35 @@ class RealMissionServiceTest {
         verify(simrs, timeout(2000)).postDeliveryStatus(eq("DELIV-5"), eq("NOT_COLLECTED"), anyString(), isNull(), contains(":NOT_COLLECTED"));
     }
 
+    /** Rute teknis (ROTATE_ADVANCE) dikirim tanpa collected; itu bukan bukti obat diambil. */
     @Test
-    void pickupCollectedDoesNotTouchSimrs() {
+    void technicalAdvanceDoesNotReportPickupToSimrs() {
         when(db.queryForList(contains("m.status='SUCCEEDED' AND m.manifest_sequence=?"), eq("TFRB5"), eq(1)))
                 .thenReturn(List.of(Map.of("id", missionId, "request_code", "DELIV-5", "room_code", "R-1")));
 
-        service.onRobotEvent("PICKUP_CONFIRM", Map.of("robot_id", "TFRB5", "sequence", 1, "method", "CAMERA", "collected", true));
+        service.onRobotEvent("PICKUP_CONFIRM", Map.of("robot_id", "TFRB5", "sequence", 1, "method", "ROTATE_ADVANCE"));
 
         verifyNoInteractions(simrs);
+    }
+
+    @Test
+    void pickupConfirmedOnTabletReportsTabletConfirmedToSimrs() {
+        when(simrs.isWriteLive()).thenReturn(true);
+        when(simrs.postDeliveryStatus(any(), any(), any(), any(), any())).thenReturn(Map.of("httpStatus", 200));
+        when(db.queryForList(contains("m.status='SUCCEEDED' AND m.manifest_sequence=?"), eq("TFRB5"), eq(1)))
+                .thenReturn(List.of(Map.of("id", missionId, "request_code", "DELIV-5", "room_code", "R-1")));
+
+        service.onRobotEvent("PICKUP_CONFIRM", Map.of("robot_id", "TFRB5", "sequence", 1, "method", "NURSE_MANUAL", "collected", true));
+
+        verify(simrs, timeout(2000)).postDeliveryStatus(eq("DELIV-5"), eq("TABLET_CONFIRMED"), anyString(), isNull(), contains(":TABLET_CONFIRMED"));
+    }
+
+    /** SIMRS membaca satu kata setelah "Robot" pada catatan, jadi nama berspasi tetap memakai ID. */
+    @Test
+    void simrsNotesUseTheRobotNameWhenItIsOneWord() {
+        when(db.queryForList(contains("SELECT name FROM m_robot"), eq(String.class), eq("TFRB5"))).thenReturn(List.of("NEVO"), List.of("Robot NEVO TFRB5"));
+
+        assertEquals("NEVO", ReflectionTestUtils.<String>invokeMethod(service, "label", "TFRB5"));
+        assertEquals("TFRB5", ReflectionTestUtils.<String>invokeMethod(service, "label", "TFRB5"));
     }
 }

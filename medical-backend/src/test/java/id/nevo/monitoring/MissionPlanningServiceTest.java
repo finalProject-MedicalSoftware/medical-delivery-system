@@ -30,11 +30,11 @@ class MissionPlanningServiceTest {
         when(fixture.db.update(contains("INSERT INTO t_manifest_request"), eq(requestId), anyString(), any(UUID.class), eq("NEVO-01")))
                 .thenAnswer(call -> { fingerprint.set(call.getArgument(2)); storedManifest.set(call.getArgument(3)); return 1; });
         when(fixture.db.queryForObject(anyString(), eq(Integer.class), any(), any(), any())).thenReturn(1);
-        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), isNull(), eq(0),
-                eq("MRN-1"), eq("BED-1"), any(), eq("MANUAL_SIMRS"), any(), eq(1)))
+        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), eq("REQ-1"), eq(0),
+                eq("MRN-1"), eq("BED-1"), any(), eq("SIMRS_REQUEST"), any(), eq(1)))
                 .thenReturn(Map.of("missionId", UUID.randomUUID(), "status", "QUEUED"));
         var input = new MissionPlanningService.ManifestRequest("NEVO-01",
-                List.of(item("MRN-1", 0, "2026-11-06T00:00:00Z", null)), requestId);
+                List.of(item("MRN-1", 0, "2026-11-06T00:00:00Z", "REQ-1")), requestId);
 
         var first = fixture.service.dispatch(input, "operator");
         when(fixture.simulator.getRobotState()).thenReturn(Map.of("robotId", "NEVO-01", "status", "NAVIGATING"));
@@ -53,7 +53,7 @@ class MissionPlanningServiceTest {
                 .thenReturn(List.of(Map.of("manifest_id", UUID.randomUUID(),
                         "payload_fingerprint", "different-payload-hash")));
         var input = new MissionPlanningService.ManifestRequest("NEVO-01",
-                List.of(item("MRN-1", 0, "2026-11-06T00:00:00Z", null)), requestId);
+                List.of(item("MRN-1", 0, "2026-11-06T00:00:00Z", "REQ-1")), requestId);
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
                 () -> fixture.service.dispatch(input, "operator"));
         assertEquals(409, error.getStatusCode().value());
@@ -85,34 +85,45 @@ class MissionPlanningServiceTest {
     void rejectsChangedPlacementAndMissingBedWaypoint() throws Exception {
         Fixture fixture = fixture();
         var wrongRoom = new MissionPlanningService.ManifestItem("MRN-1", "ROOM-OTHER", "BED-1",
-                "2026-11-06T00:00:00Z", waypointId, 0, null);
+                "2026-11-06T00:00:00Z", waypointId, 0, "REQ-1");
         ResponseStatusException moved = assertThrows(ResponseStatusException.class,
                 () -> fixture.service.dispatch(request(wrongRoom), "operator"));
         assertEquals(409, moved.getStatusCode().value());
 
-        var stale = request(item("MRN-1", 0, "2026-11-05T00:00:00Z", null));
+        var stale = request(item("MRN-1", 0, "2026-11-05T00:00:00Z", "REQ-1"));
         ResponseStatusException changed = assertThrows(ResponseStatusException.class, () -> fixture.service.dispatch(stale, "operator"));
         assertEquals(409, changed.getStatusCode().value());
 
         when(fixture.db.queryForObject(anyString(), eq(Integer.class), any(), any(), any())).thenReturn(0);
         ResponseStatusException missing = assertThrows(ResponseStatusException.class,
-                () -> fixture.service.dispatch(request(item("MRN-1", 0, "2026-11-06T00:00:00Z", null)), "operator"));
+                () -> fixture.service.dispatch(request(item("MRN-1", 0, "2026-11-06T00:00:00Z", "REQ-1")), "operator"));
         assertEquals(409, missing.getStatusCode().value());
         verify(fixture.db).queryForObject(contains("w.bed_id=?"), eq(Integer.class), eq(waypointId), eq("ROOM-1"), eq("BED-1"));
     }
 
+    /** Misi wajib membawa item obat SIMRS yang disetujui apoteker; tanpa request tidak ada misi manual. */
     @Test
-    void acceptsManualSimrsMissionWithoutInventingRequestCode() throws Exception {
+    void missionWithoutApprovedSimrsItemIsRejected() throws Exception {
         Fixture fixture = fixture();
         when(fixture.db.queryForObject(anyString(), eq(Integer.class), any(), any(), any())).thenReturn(1);
-        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), isNull(), eq(0), eq("MRN-1"), eq("BED-1"), any(), eq("MANUAL_SIMRS"), any(), eq(1)))
+        ResponseStatusException error = assertThrows(ResponseStatusException.class, () -> fixture.service.dispatch(
+                request(item("MRN-1", 0, "2026-11-06T00:00:00Z", null)), "operator"));
+        assertEquals(409, error.getStatusCode().value());
+        verify(fixture.simulator, never()).activateCommittedManifest();
+    }
+
+    @Test
+    void approvedSimrsRequestIsQueuedWithItsRequestCode() throws Exception {
+        Fixture fixture = fixture();
+        when(fixture.db.queryForObject(anyString(), eq(Integer.class), any(), any(), any())).thenReturn(1);
+        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), eq("REQ-1"), eq(0), eq("MRN-1"), eq("BED-1"), any(), eq("SIMRS_REQUEST"), any(), eq(1)))
                 .thenReturn(Map.of("missionId", UUID.randomUUID(), "status", "QUEUED"));
 
         Map<String, Object> result = fixture.service.dispatch(
-                request(item("MRN-1", 0, "2026-11-06T00:00:00Z", null)), "operator");
+                request(item("MRN-1", 0, "2026-11-06T00:00:00Z", "REQ-1")), "operator");
         assertEquals("ACCEPTED", result.get("status"));
-        verify(fixture.simulator).enqueueManifestMission(any(), eq("ROOM-1"), eq("operator"), isNull(), eq(0),
-                eq("MRN-1"), eq("BED-1"), any(), eq("MANUAL_SIMRS"), any(), eq(1));
+        verify(fixture.simulator).enqueueManifestMission(any(), eq("ROOM-1"), eq("operator"), eq("REQ-1"), eq(0),
+                eq("MRN-1"), eq("BED-1"), any(), eq("SIMRS_REQUEST"), any(), eq(1));
         verify(fixture.simulator).activateCommittedManifest();
     }
 
@@ -135,14 +146,14 @@ class MissionPlanningServiceTest {
         Fixture fixture = fixture();
         when(fixture.db.queryForObject(anyString(), eq(Integer.class), any(), any(), any())).thenReturn(1);
         when(fixture.simrs.getPatient("MRN-2")).thenReturn(new ObjectMapper().readTree("""
-                {"patient":{"mrn":"MRN-2","active":true,"isInfectious":true,"roomCode":"ROOM-1","bedId":"BED-1","placementUpdatedAt":"2026-11-06T00:00:00Z"},"activeDeliveries":[]}
+                {"patient":{"mrn":"MRN-2","active":true,"robotEligible":true,"isInfectious":true,"roomCode":"ROOM-1","bedId":"BED-1","placementUpdatedAt":"2026-11-06T00:00:00Z"},"activeDeliveries":[{"requestCode":"REQ-2","roomCode":"ROOM-1","verificationStatus":"APPROVED","prescriptionItemId":"item-2"}]}
                 """));
-        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), isNull(), eq(1),
+        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), eq("REQ-2"), eq(1),
                 eq("MRN-2"), anyString(), any(), anyString(), any(), eq(2)))
                 .thenThrow(new IllegalStateException("fixture insert failure"));
         var request = new MissionPlanningService.ManifestRequest("NEVO-01", List.of(
-                item("MRN-1", 0, "2026-11-06T00:00:00Z", null),
-                item("MRN-2", 1, "2026-11-06T00:00:00Z", null)));
+                item("MRN-1", 0, "2026-11-06T00:00:00Z", "REQ-1"),
+                item("MRN-2", 1, "2026-11-06T00:00:00Z", "REQ-2")));
         assertThrows(IllegalStateException.class, () -> fixture.service.dispatch(request, "operator"));
         verify(fixture.transactions).rollback(any());
         verify(fixture.simulator, never()).activateCommittedManifest();
@@ -152,13 +163,13 @@ class MissionPlanningServiceTest {
     void postCommitActivationFailureIsReportedAsRetryPending() throws Exception {
         Fixture fixture = fixture();
         when(fixture.db.queryForObject(anyString(), eq(Integer.class), any(), any(), any())).thenReturn(1);
-        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), isNull(), eq(0),
-                eq("MRN-1"), eq("BED-1"), any(), eq("MANUAL_SIMRS"), any(), eq(1)))
+        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), eq("REQ-1"), eq(0),
+                eq("MRN-1"), eq("BED-1"), any(), eq("SIMRS_REQUEST"), any(), eq(1)))
                 .thenReturn(Map.of("missionId", UUID.randomUUID(), "status", "QUEUED"));
         doThrow(new IllegalStateException("fixture activation failure"))
                 .when(fixture.simulator).activateCommittedManifest();
         Map<String, Object> result = fixture.service.dispatch(
-                request(item("MRN-1", 0, "2026-11-06T00:00:00Z", null)), "operator");
+                request(item("MRN-1", 0, "2026-11-06T00:00:00Z", "REQ-1")), "operator");
         assertEquals("ACCEPTED", result.get("status"));
         assertEquals("RETRY_PENDING", result.get("activationStatus"));
         verify(fixture.transactions).commit(any());
@@ -171,16 +182,16 @@ class MissionPlanningServiceTest {
         UUID secondWaypoint = UUID.randomUUID();
         when(fixture.db.queryForObject(anyString(), eq(Integer.class), any(), any(), any())).thenReturn(1);
         when(fixture.simrs.getPatient("MRN-2")).thenReturn(new ObjectMapper().readTree("""
-                {"patient":{"mrn":"MRN-2","active":true,"isInfectious":true,"roomCode":"ROOM-1","bedId":"BED-2","placementUpdatedAt":"2026-11-06T00:00:00Z"},"activeDeliveries":[]}
+                {"patient":{"mrn":"MRN-2","active":true,"robotEligible":true,"isInfectious":true,"roomCode":"ROOM-1","bedId":"BED-2","placementUpdatedAt":"2026-11-06T00:00:00Z"},"activeDeliveries":[{"requestCode":"REQ-2","roomCode":"ROOM-1","verificationStatus":"APPROVED","prescriptionItemId":"item-2"}]}
                 """));
-        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), isNull(), anyInt(), anyString(), anyString(), any(), anyString(), any(), anyInt()))
+        when(fixture.simulator.enqueueManifestMission(any(), anyString(), anyString(), anyString(), anyInt(), anyString(), anyString(), any(), anyString(), any(), anyInt()))
                 .thenAnswer(invocation -> Map.of("missionId", UUID.randomUUID(), "status", "QUEUED",
                         "bedId", invocation.getArgument(6), "manifestSequence", invocation.getArgument(10)));
 
         var request = new MissionPlanningService.ManifestRequest("NEVO-01", List.of(
-                item("MRN-1", 0, "2026-11-06T00:00:00Z", null),
+                item("MRN-1", 0, "2026-11-06T00:00:00Z", "REQ-1"),
                 new MissionPlanningService.ManifestItem("MRN-2", "ROOM-1", "BED-2",
-                        "2026-11-06T00:00:00Z", secondWaypoint, 1, null)));
+                        "2026-11-06T00:00:00Z", secondWaypoint, 1, "REQ-2")));
         var result = fixture.service.dispatch(request, "operator");
         @SuppressWarnings("unchecked") var stops = (List<Map<String, Object>>) result.get("missions");
         assertEquals(List.of("BED-1", "BED-2"), stops.stream().map(stop -> stop.get("bedId")).toList());
@@ -255,7 +266,7 @@ class MissionPlanningServiceTest {
         when(simulator.getRobotState()).thenReturn(Map.of("robotId", "NEVO-01", "status", "IDLE"));
         when(simulator.getCompartmentCount()).thenReturn(6);
         when(simrs.getPatient("MRN-1")).thenReturn(new ObjectMapper().readTree("""
-                {"patient":{"mrn":"MRN-1","active":true,"robotEligible":true,"isInfectious":true,"roomCode":"ROOM-1","bedId":"BED-1","placementUpdatedAt":"2026-11-06T00:00:00Z"},"activeDeliveries":[]}
+                {"patient":{"mrn":"MRN-1","active":true,"robotEligible":true,"isInfectious":true,"roomCode":"ROOM-1","bedId":"BED-1","placementUpdatedAt":"2026-11-06T00:00:00Z"},"activeDeliveries":[{"requestCode":"REQ-1","roomCode":"ROOM-1","verificationStatus":"APPROVED","prescriptionItemId":"item-1"}]}
                 """));
         PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
         when(tx.getTransaction(any())).thenReturn(mock(TransactionStatus.class));

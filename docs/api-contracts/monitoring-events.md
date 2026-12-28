@@ -66,7 +66,8 @@ Body:
 ```
 
 - `toStatus` valid: `DELIVERY_REQUESTED, PENDING_INTEGRATION,
-  IN_TRANSIT, ARRIVED_AT_ROOM, HANDOVER_CONFIRMED, CANCELLED`.
+  IN_TRANSIT, ARRIVED_AT_ROOM, TABLET_CONFIRMED, NOT_COLLECTED,
+  HANDOVER_CONFIRMED, CANCELLED`.
 - `HANDOVER_CONFIRMED` HANYA dari halaman scan `/scan/[mrn]?t=<token>` oleh
   manusia yang login (server action `confirmHandoverAction`). Monitoring
   yang melempar status ini mendapat `422` (edge itu tidak ada di
@@ -82,15 +83,27 @@ Body:
   - `DELIVERY_REQUESTED` ke `PENDING_INTEGRATION, CANCELLED`
   - `PENDING_INTEGRATION` ke `IN_TRANSIT, CANCELLED`
   - `IN_TRANSIT` ke `ARRIVED_AT_ROOM, CANCELLED, PENDING_INTEGRATION`
-  - `ARRIVED_AT_ROOM` ke `NOT_COLLECTED, PENDING_INTEGRATION`
+  - `ARRIVED_AT_ROOM` ke `TABLET_CONFIRMED, NOT_COLLECTED, PENDING_INTEGRATION`
+  - `TABLET_CONFIRMED` ke `PENDING_INTEGRATION`
+  - `NOT_COLLECTED` ke `PENDING_INTEGRATION` (syarat di bawah)
+- `TABLET_CONFIRMED` (sejak 2026-12-28): pengambilan obat ditekan atau
+  dipindai seseorang di tablet robot (`NURSE_MANUAL`, `WRISTBAND_RESCAN`).
+  Ini bukan `HANDOVER_CONFIRMED` dan bukan bukti obat diminum. Perintah
+  teknis seperti `ROTATE_ADVANCE` tidak pernah menghasilkan status ini.
 - **Kirim ulang** (sejak 2026-12-28): `PENDING_INTEGRATION` dari
-  `ARRIVED_AT_ROOM` atau `IN_TRANSIT` berarti robot berangkat lagi untuk
+  `ARRIVED_AT_ROOM`, `IN_TRANSIT`, `TABLET_CONFIRMED`, atau
+  `NOT_COLLECTED` berarti robot berangkat lagi untuk
   permintaan yang sama. Hanya diterima selama pasien masih dirawat;
   setelah selesai rawat inap dijawab `422`. Setiap perjalanan tercatat
   sebagai event tersendiri.
+- Dari `NOT_COLLECTED`, kirim ulang dijawab `422` sampai petugas menandai
+  tindak lanjut di dashboard SIMRS (obat sudah diambil dari robot). Bila
+  obat kembali tidak diambil, tindak lanjut baru diperlukan. Permintaan
+  yang belum ditindaklanjuti tidak muncul di `GET active-deliveries`.
 - `CANCELLED` pada perjalanan ulang tidak menutup permintaan yang obatnya
-  sudah pernah tiba: event tercatat, status permintaan kembali ke
-  `ARRIVED_AT_ROOM`. Respons memuat `requestStatus` = status permintaan
+  sudah pernah tiba: event tercatat, status permintaan kembali ke hasil
+  perjalanan terakhir (`ARRIVED_AT_ROOM`, `TABLET_CONFIRMED`, atau
+  `NOT_COLLECTED`). Respons memuat `requestStatus` = status permintaan
   setelah perubahan.
 - Outbox: mulai perjalanan ke-2, `idempotencyKey` diberi akhiran `:<n>`
   (`simrs:{requestCode}:{from}:{to}:2`).

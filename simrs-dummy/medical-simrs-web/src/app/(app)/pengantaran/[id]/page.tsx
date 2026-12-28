@@ -62,7 +62,7 @@ export default async function PengantaranDetailPage({
         <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900">
           <p className="font-semibold">Obat tidak diambil pasien</p>
           <p className="mt-1">
-            Robot tiba tetapi obat tidak diambil sampai batas waktu, lalu membawanya kembali. Resep dapat diajukan ulang untuk pengantaran baru.
+            Robot tiba tetapi obat tidak diambil, lalu robot membawanya kembali. Setelah obat diambil dari robot dan ditandai, perawat dapat mengirimnya ulang dari web monitoring.
           </p>
           <p className="mt-1 text-rose-800">
             {delivery.notCollectedAckAt

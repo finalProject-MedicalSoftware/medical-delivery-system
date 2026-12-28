@@ -8,13 +8,14 @@ import { useLanguage } from '../../components/LanguageProvider';
 import { PageHeading } from '../../components/NevoUI';
 import { cancelMission as requestCancel } from '../../lib/cancel-mission';
 import { statusPillClass, missionStatusLabel } from '../../lib/mission-status';
+import { robotLabel } from '../../lib/robot-roster';
 import { ArrowLeft, Navigation, Ban, Clock, User, MapPin, KeyRound, Bot, RefreshCw, Package } from 'lucide-react';
 
 export default function MissionDetailPage() {
   const params = useParams();
   const id = String(params.id);
   const validId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
-  const { request, user } = useApp();
+  const { request, user, robots } = useApp();
   const { dict, language } = useLanguage();
   const t = dict.missions;
   const locale = language === 'id' ? 'id-ID' : 'en-US';
@@ -162,7 +163,7 @@ export default function MissionDetailPage() {
           <p className="text-[10px] txt-sec uppercase tracking-widest font-medium flex items-center gap-1.5 mb-1.5">
             <Bot size={12} /> {t.robot}
           </p>
-          <p className="text-sm font-bold txt-main font-mono">{mission.robotId || '-'}</p>
+          <p className="text-sm font-bold txt-main">{robotLabel(robots, mission.robotId)}</p>
         </div>
 
         <div className="glass-panel p-4 card-hover">

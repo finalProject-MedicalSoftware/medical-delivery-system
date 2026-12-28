@@ -40,7 +40,7 @@ public class SimrsClientService {
     private static final String PATIENTS = "/api/v1/monitoring/patients";
     private static final String DELIVERY_STATUS = "/api/v1/monitoring/delivery-status";
     private static final Set<String> MONITORING_STATUSES = Set.of(
-            "DELIVERY_REQUESTED", "PENDING_INTEGRATION", "IN_TRANSIT", "ARRIVED_AT_ROOM", "CANCELLED");
+            "DELIVERY_REQUESTED", "PENDING_INTEGRATION", "IN_TRANSIT", "ARRIVED_AT_ROOM", "TABLET_CONFIRMED", "NOT_COLLECTED", "CANCELLED");
 
     private final SimrsProperties properties;
     private final JdbcTemplate db;

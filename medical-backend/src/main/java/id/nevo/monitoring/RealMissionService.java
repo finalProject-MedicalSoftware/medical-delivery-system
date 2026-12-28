@@ -182,7 +182,7 @@ public class RealMissionService {
             }
             throw e;
         }
-        for (UUID id : ids) event(id, "BACKEND_ACCEPTED", "GATEWAY", "Perintah dikirim ke robot " + robotId);
+        for (UUID id : ids) event(id, "BACKEND_ACCEPTED", "GATEWAY", "Perintah dikirim ke robot " + label(robotId));
         return Map.of("manifestId", manifestId, "status", "ACCEPTED", "missions", prepared.missions());
     }
 
@@ -288,13 +288,13 @@ public class RealMissionService {
         for (Map<String, Object> m : activeMissions(robotId, "('BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED')")) {
             UUID id = (UUID) m.get("id");
             db.update("UPDATE t_mission SET status='ROBOT_ACKNOWLEDGED', updated_at=now() WHERE id=? AND status='BACKEND_ACCEPTED'", id);
-            event(id, "ROBOT_ACKNOWLEDGED", "ROBOT", "Robot " + robotId + " menerima rute");
+            event(id, "ROBOT_ACKNOWLEDGED", "ROBOT", "Robot " + label(robotId) + " menerima rute");
             db.update("UPDATE t_mission SET status='EXECUTING', updated_at=now() WHERE id=?", id);
             event(id, "EXECUTING", "ROBOT", "Robot memulai navigasi");
             broadcast(m, "EXECUTING", "Robot memulai perjalanan");
             // SIMRS menolak IN_TRANSIT dari DELIVERY_REQUESTED; kalau sudah PENDING_INTEGRATION, 422 pertama ini tidak berdampak.
-            postSimrs(id, (String) m.get("request_code"), "PENDING_INTEGRATION", "Robot " + robotId + " mengambil permintaan pengantaran", null);
-            postSimrs(id, (String) m.get("request_code"), "IN_TRANSIT", "Robot " + robotId + " dalam perjalanan ke ruang " + m.get("room_code"), null);
+            postSimrs(id, (String) m.get("request_code"), "PENDING_INTEGRATION", "Robot " + label(robotId) + " mengambil permintaan pengantaran", null);
+            postSimrs(id, (String) m.get("request_code"), "IN_TRANSIT", "Robot " + label(robotId) + " dalam perjalanan ke ruang " + m.get("room_code"), null);
         }
         publishRoute(robotId);
     }
@@ -331,7 +331,7 @@ public class RealMissionService {
         event(id, "SUCCEEDED", "ROBOT", "Robot tiba di tujuan; menunggu serah-terima oleh manusia");
         broadcast(m, "SUCCEEDED", "Robot berhasil tiba di lokasi tujuan");
         Integer compartment = m.get("compartment_no") instanceof Number n ? n.intValue() : null;
-        postSimrs(id, (String) m.get("request_code"), "ARRIVED_AT_ROOM", "Robot " + robotId + " tiba di ruang " + m.get("room_code") + "; serah-terima oleh manusia.", compartment);
+        postSimrs(id, (String) m.get("request_code"), "ARRIVED_AT_ROOM", "Robot " + label(robotId) + " tiba di ruang " + m.get("room_code") + "; serah-terima oleh manusia.", compartment);
         publishBrief(robotId, sequence, id, (String) m.get("request_code"), compartment);
         publishRoute(robotId);
     }
@@ -374,7 +374,17 @@ public class RealMissionService {
         }
     }
 
-    /** Hasil pengambilan di tujuan: collected=false (timeout, obat masih di kompartemen) -> SIMRS NOT_COLLECTED. */
+    /** Metode serah obat di tablet (medical-hmi present/report.ts HandOverMethod). */
+    private static final java.util.Set<String> HAND_OVER_METHODS = java.util.Set.of("NURSE_MANUAL", "WRISTBAND_RESCAN");
+
+    /** Nama robot untuk catatan yang dibaca petugas. SIMRS membaca satu kata setelah "Robot", jadi nama berspasi memakai ID. */
+    private String label(String robotId) {
+        List<String> names = db.queryForList("SELECT name FROM m_robot WHERE robot_id=?", String.class, robotId);
+        String name = names.isEmpty() ? null : names.get(0);
+        return name != null && name.matches("\\S+") ? name : robotId;
+    }
+
+    /** Hasil pengambilan di tujuan: dikonfirmasi di tablet -> TABLET_CONFIRMED; collected=false -> NOT_COLLECTED. */
     private void pickup(String robotId, int sequence, boolean collected, String method) {
         List<Map<String, Object>> rows = db.queryForList(
                 "SELECT m.id, m.request_code, m.room_code FROM t_mission m WHERE m.robot_id=? AND m.status='SUCCEEDED' AND m.manifest_sequence=? ORDER BY m.updated_at DESC LIMIT 1",
@@ -383,10 +393,23 @@ public class RealMissionService {
         Map<String, Object> m = rows.get(0);
         UUID id = (UUID) m.get("id");
         if (collected) {
-            event(id, "SUCCEEDED", "ROBOT", "Obat diambil (" + method + ")");
+            event(id, "SUCCEEDED", "ROBOT", switch (method) {
+                case "NURSE_MANUAL" -> "Obat diambil, dikonfirmasi di tablet (tombol perawat)";
+                case "WRISTBAND_RESCAN" -> "Obat diambil, dikonfirmasi di tablet (pindai gelang ulang)";
+                default -> "Robot diminta lanjut tanpa konfirmasi pengambilan obat (" + method + ")";
+            });
+            // Hanya tindakan manusia di tablet; perintah teknis (mis. ROTATE_ADVANCE) bukan bukti pengambilan.
+            if (HAND_OVER_METHODS.contains(method)) {
+                broadcast(m, "SUCCEEDED", "Pengambilan obat dikonfirmasi di tablet");
+                postSimrs(id, (String) m.get("request_code"), "TABLET_CONFIRMED", "Pengambilan obat dikonfirmasi di tablet robot, ruang " + m.get("room_code") + ".", null);
+            }
             return;
         }
-        event(id, "SUCCEEDED", "ROBOT", "Obat TIDAK diserahkan (" + method + "); robot membawa obat kembali");
+        event(id, "SUCCEEDED", "ROBOT", "Obat tidak diambil, " + switch (method) {
+            case "NURSE_SKIP" -> "dilewati perawat di tablet";
+            case "AUTO_NO_RESPONSE" -> "tidak ada tanggapan di tablet";
+            default -> method;
+        } + "; robot membawa obat kembali");
         broadcast(m, "SUCCEEDED", "Obat tidak diambil; perawat diberi tahu");
         postSimrs(id, (String) m.get("request_code"), "NOT_COLLECTED", "Obat tidak diambil di ruang " + m.get("room_code") + "; robot membawa obat kembali.", null);
     }

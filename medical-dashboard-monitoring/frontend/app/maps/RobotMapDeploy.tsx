@@ -11,7 +11,7 @@ import { Send } from 'lucide-react';
 import { csrfHeaders } from '../lib/csrf';
 import { confirmDialog, toast } from '../components/Feedback';
 
-type Props = { mapId: string; defaultRobotId: string; enabled: boolean; onRobotActive: () => Promise<void> };
+type Props = { mapId: string; defaultRobotId: string; nameOf: (robotId: string) => string; enabled: boolean; onRobotActive: () => Promise<void> };
 
 function waitForAck(robotId: string, commandId: string, okStatus: string, timeoutMs: number, onProgress?: (status: string) => void): { promise: Promise<string>; cancel: () => void } {
   const es = new EventSource('/api/ws/stream?channels=all');
@@ -45,7 +45,7 @@ async function post(url: string, body: unknown) {
   return json;
 }
 
-export default function RobotMapDeploy({ mapId, defaultRobotId, enabled, onRobotActive }: Props) {
+export default function RobotMapDeploy({ mapId, defaultRobotId, nameOf, enabled, onRobotActive }: Props) {
   const [online, setOnline] = useState<string[]>([]);
   const [robotId, setRobotId] = useState(defaultRobotId);
   const [step, setStep] = useState('');
@@ -64,7 +64,7 @@ export default function RobotMapDeploy({ mapId, defaultRobotId, enabled, onRobot
   }, []);
 
   const deploy = async () => {
-    if (!robotId || !(await confirmDialog({ title: `Kirim peta ke ${robotId}?`, message: 'Robot akan me-restart navigasi dengan peta ini (pastikan robot diam), lalu peta ditandai aktif di web.', confirmText: 'Kirim peta' }))) return;
+    if (!robotId || !(await confirmDialog({ title: `Kirim peta ke ${nameOf(robotId)}?`, message: 'Robot akan me-restart navigasi dengan peta ini (pastikan robot diam), lalu peta ditandai aktif di web.', confirmText: 'Kirim peta' }))) return;
     setBusy(true);
     setFailed(false);
     let pending: { cancel: () => void } | null = null;
@@ -82,8 +82,8 @@ export default function RobotMapDeploy({ mapId, defaultRobotId, enabled, onRobot
       await selAck.promise;
       setStep('Robot berhasil memuat peta. Menandai aktif di web…');
       await onRobotActive();
-      setStep(`Selesai: peta #${sent.robotMapId} aktif di ${robotId}. Cek posisi robot di peta sebelum misi.`);
-      toast(`Peta #${sent.robotMapId} aktif di ${robotId}`, 'success');
+      setStep(`Selesai: peta #${sent.robotMapId} aktif di ${nameOf(robotId)}. Cek posisi robot di peta sebelum misi.`);
+      toast(`Peta #${sent.robotMapId} aktif di ${nameOf(robotId)}`, 'success');
     } catch (e: any) {
       pending?.cancel();
       setFailed(true);
@@ -99,7 +99,7 @@ export default function RobotMapDeploy({ mapId, defaultRobotId, enabled, onRobot
       <select aria-label="Robot tujuan peta" className="input-field text-xs w-32" value={robotId} onChange={(e) => setRobotId(e.target.value)} disabled={busy}>
         <option value="">— robot</option>
         {Array.from(new Set([...(defaultRobotId ? [defaultRobotId] : []), ...online])).map((id) => (
-          <option key={id} value={id}>{id}{online.includes(id) ? '' : ' (offline)'}</option>
+          <option key={id} value={id}>{nameOf(id)}{online.includes(id) ? '' : ' (offline)'}</option>
         ))}
       </select>
       <button type="button" className="btn-secondary text-xs flex items-center gap-1.5" disabled={!enabled || busy || !robotId} onClick={deploy} title="MAP_DATA + MAP_SELECTED ke robot">

@@ -507,6 +507,7 @@ Semua aditif. Tablet, gateway, atau backend versi lama tetap jalan, hanya tanpa 
   (`NO_MISSION_ID`, `INVALID_REPORT`, `MISSION_NOT_FOUND`, `ROBOT_MISMATCH`), tidak diulang.
   Backend tidak terjangkau → `ERROR REPORT_NOT_STORED`; tablet menyimpan laporan (maks 60 buah, 7 hari) dan mengirim ulang tiap 60 dtk.
 - Baca: `GET /api/v1/hmi-reports?limit=` (maks 1000, perlu login). Web: Log Aktivitas > Interaksi Pasien, dengan unduhan CSV.
+- Daftar misi: `GET /api/v1/missions?activeOnly=true` memuat misi yang berjalan dan yang masih menunggu robot, tanpa perintah pulang. `executingOnly=true` tetap hanya yang berjalan.
 - Rekap: `GET /api/v1/missions/recap?limit=` (maks 1000, perlu login), satu baris per tujuan: waktu misi robot digabung dengan hasil tablet.
   `startedAt` sama untuk semua tujuan satu rute. Web: tombol Unduh rekap CSV. Panduan: `docs/hmi/UJI-TABLET-DAN-LOG-TA.md`.
 

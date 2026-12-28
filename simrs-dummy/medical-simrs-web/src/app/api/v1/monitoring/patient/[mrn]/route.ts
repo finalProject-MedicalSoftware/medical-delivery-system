@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { checkMonitoringToken } from "@/lib/monitoring";
 import { ITEMS_SELECT, ITEM_ROW_SELECT, deliveryItems } from "@/lib/delivery-items";
 import { robotEligibility } from "@/lib/robot-eligibility";
-import { ACTIVE_DELIVERY_STATUSES, deliveryStatusLabel } from "@/lib/delivery-status";
+import { SENDABLE_WHERE, deliveryStatusLabel } from "@/lib/delivery-status";
 
 /**
  * Kontrak FINAL (fase mock) - read API: cek pasien per nomor rekam medis
@@ -37,7 +37,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ mrn: string
   const activeDeliveries = await prisma.deliveryRequest.findMany({
     where: {
       prescription: { patientId: patient.id },
-      status: { in: ACTIVE_DELIVERY_STATUSES },
+      ...SENDABLE_WHERE,
       prescriptionItem: { verificationStatus: "APPROVED" },
     },
     orderBy: { requestedAt: "desc" },

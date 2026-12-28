@@ -30,7 +30,7 @@ export default function MonitoringPage() {
 
   const loadMissions = useCallback((silent = false) => {
     if (!silent) setLoading(true);
-    request('missions?limit=100&executingOnly=true')
+    request('missions?limit=100&activeOnly=true')
       .then((rows) => { setMissions(Array.isArray(rows) ? rows : []); setLoadError(false); })
       .catch(() => { setMissions([]); setLoadError(true); })
       .finally(() => { if (!silent) setLoading(false); });
@@ -55,7 +55,7 @@ export default function MonitoringPage() {
   };
 
   // Perjalanan teknis pulang ke homebase tidak dihitung sebagai pengantaran obat.
-  const robotMissions = missions.filter((mission) => mission.status === 'EXECUTING' && mission.missionSource !== 'RETURN_HOME');
+  const robotMissions = missions.filter((mission) => mission.missionSource !== 'RETURN_HOME');
   const filteredMissions = robotMissions.filter((m) => {
     if (searchQuery) {
       const query = searchQuery.toLowerCase();
@@ -74,7 +74,7 @@ export default function MonitoringPage() {
 
   return (
     <div className="missions-page space-y-6">
-      <PageHeading title={dict.sidebar.monitoring} description={translate("Pantau pengantaran obat yang sedang berjalan.", "Track medication deliveries in progress.")} actions={<><button onClick={() => loadMissions()} className="btn-secondary flex items-center gap-2"><RefreshCw size={18} />{dict.common.refresh}</button></>} />
+      <PageHeading title={dict.sidebar.monitoring} description={translate("Pantau pengantaran obat yang berjalan atau menunggu robot.", "Track medication deliveries in progress or waiting for the robot.")} actions={<><button onClick={() => loadMissions()} className="btn-secondary flex items-center gap-2"><RefreshCw size={18} />{dict.common.refresh}</button></>} />
       <p className="text-xs txt-sec">{language === 'id'
         ? 'Status misi selesai menunjukkan progres navigasi. Pengambilan obat secara fisik belum dapat dikonfirmasi oleh sistem.'
         : 'A completed mission status reflects navigation progress. Physical medication pickup cannot yet be confirmed by the system.'}</p>

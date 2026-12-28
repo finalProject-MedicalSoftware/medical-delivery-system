@@ -14,7 +14,7 @@ import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import { useLanguage } from '../components/LanguageProvider';
 import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, ArrowUpLeft, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Square } from 'lucide-react';
 import { useApp } from '../components/AppShell';
-import { countOnlineRobots, applyBootStatus, formatBatteryVoltage, batteryFrameVoltage, GATEWAY_FRAMES, reportedRobotMode } from '../lib/robot-roster';
+import { countOnlineRobots, applyBootStatus, formatBatteryVoltage, batteryFrameVoltage, GATEWAY_FRAMES, reportedRobotMode, robotLabel } from '../lib/robot-roster';
 import { csrfHeaders } from '../lib/csrf';
 import MappingPanel from './MappingPanel';
 
@@ -354,12 +354,12 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
             >
               <option value="">— {t.none}</option>
               {roster.map((r) => (
-                <option key={r.robot_id} value={r.robot_id}>{r.robot_id}</option>
+                <option key={r.robot_id} value={r.robot_id}>{robotLabel(registry, r.robot_id)}</option>
               ))}
               {registry
                 .filter((x) => !roster.some((r) => r.robot_id === x.robotId))
                 .map((x) => (
-                  <option key={x.robotId} value={x.robotId}>{x.robotId} — {dict.common.offline}</option>
+                  <option key={x.robotId} value={x.robotId}>{x.name || x.robotId} — {dict.common.offline}</option>
                 ))}
             </select>
           </div>
@@ -447,7 +447,7 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
         ) : roster.map((r) => (
           <div key={r.robot_id} className="px-4 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="font-mono text-sm txt-main shrink-0">{r.robot_id}</span>
+              <span className="text-sm txt-main shrink-0">{robotLabel(registry, r.robot_id)} <span className="font-mono text-xs txt-sec">{r.robot_id}</span></span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <span className="font-mono text-xs txt-sec">{formatBatteryVoltage(r.batteryVoltage, locale)}</span>

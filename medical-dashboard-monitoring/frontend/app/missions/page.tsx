@@ -22,7 +22,14 @@ function compartmentLabel(n: number): string {
 }
 
 type ChosenPatient = Patient & { waypointId: string; waypointName: string; compartmentNo: number; requestCodes: string[];
-  approvedItems: { requestCode: string; medicineName: string; resend: boolean }[] };
+  approvedItems: { requestCode: string; medicineName: string; note: string }[] };
+/** Status yang sudah pernah dikunjungi atau sedang dibawa robot: tidak ikut otomatis, perawat memilih sendiri. */
+const RESEND_NOTES: Record<string, string> = {
+  IN_TRANSIT: 'tercatat sedang dalam perjalanan',
+  ARRIVED_AT_ROOM: 'sudah pernah tiba di ruangan',
+  TABLET_CONFIRMED: 'sudah dikonfirmasi diambil di tablet',
+  NOT_COLLECTED: 'tidak diambil pada pengiriman sebelumnya',
+};
 type Step = 1 | 2 | 3;
 type Mode = 'NOW' | 'SCHEDULED';
 
@@ -126,13 +133,17 @@ function MissionContent() {
         const free = Array.from({ length: capacity }, (_, index) => index).find((index) => !used.has(index));
         if (free === undefined) return current;
         return [...current, { ...detail, waypointId: waypoint.id, waypointName: waypoint.name, compartmentNo: free,
-          requestCodes: codes, approvedItems: approved.map((delivery) => ({ requestCode: delivery.requestCode,
-            medicineName: delivery.medicineName || 'Obat disetujui', resend: delivery.status === 'ARRIVED_AT_ROOM' })) }];
+          requestCodes: codes.filter((code) => approved.some((delivery) => delivery.requestCode === code && !RESEND_NOTES[delivery.status])),
+          approvedItems: approved.map((delivery) => ({ requestCode: delivery.requestCode,
+            medicineName: delivery.medicineName || 'Obat disetujui', note: RESEND_NOTES[delivery.status] ?? '' })) }];
       });
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Pasien tidak dapat dipilih.');
     } finally { setSelectingMrn(null); }
   };
+
+  const toggleRequest = (mrn: string, code: string) => setChosen((current) => current.map((item) => item.mrn !== mrn ? item
+    : { ...item, requestCodes: item.requestCodes.includes(code) ? item.requestCodes.filter((other) => other !== code) : [...item.requestCodes, code] }));
 
   const changeTray = (mrn: string, tray: number) => {
     if (!Number.isInteger(tray) || tray < 0 || tray >= capacity ||
@@ -144,14 +155,15 @@ function MissionContent() {
     setChosen((current) => current.map((item) => item.mrn === mrn ? { ...item, compartmentNo: tray } : item));
   };
 
-  const validAssignment = chosen.length > 0 && capacity >= chosen.length &&
-    chosen.every((item) => item.requestCodes.length > 0 && item.waypointId &&
+  const validTrays = chosen.length > 0 && capacity >= chosen.length &&
+    chosen.every((item) => item.waypointId &&
       Number.isInteger(item.compartmentNo) && item.compartmentNo >= 0 && item.compartmentNo < capacity) &&
     new Set(chosen.map((item) => item.mrn)).size === chosen.length &&
     new Set(chosen.map((item) => item.compartmentNo)).size === chosen.length;
+  const validAssignment = validTrays && chosen.every((item) => item.requestCodes.length > 0);
 
   const next = () => {
-    if (!validAssignment) { setError('Periksa pasien, permintaan obat, dan kompartemen sebelum melanjutkan.'); return; }
+    if (!(step === 1 ? validTrays : validAssignment)) { setError('Periksa pasien, permintaan obat, dan kompartemen sebelum melanjutkan.'); return; }
     setError('');
     setStep(step === 1 ? 2 : 3);
   };
@@ -224,9 +236,9 @@ function MissionContent() {
   </div>;
 
   return <div className="mx-auto max-w-5xl space-y-6">
-    <PageHeading title="Misi" description="Pilih pasien SIMRS, tinjau pengantaran, lalu tentukan waktu pengiriman." />
+    <PageHeading title="Misi" description="Pilih pasien SIMRS, tinjau obatnya, lalu kirim ke robot." />
     <ol className="grid grid-cols-3 gap-2 sm:gap-3" aria-label="Langkah pembuatan misi">
-      {(['Pilih Pasien', 'Tinjau Pengantaran', 'Atur Waktu dan Kirim'] as const).map((label, index) =>
+      {['Pilih Pasien', 'Tinjau Pengantaran', telemetry.simulated ? 'Atur Waktu dan Kirim' : 'Periksa dan Kirim'].map((label, index) =>
         <li key={label} className={`rounded-xl border px-3 py-3 text-xs sm:text-sm ${step === index + 1
           ? 'border-[#EC1C24] bg-[#EC1C24]/5 font-semibold text-[#B34444]'
           : step > index + 1 ? 'border-[#B34444]/25 bg-white txt-main' : 'border-base bg-white/70 txt-sec'}`}>
@@ -284,7 +296,7 @@ function MissionContent() {
       {!searching && !patientLoadError && patients.length === 0 && <p className="rounded-xl bg-elevated p-5 text-center text-sm txt-sec">Tidak ada pasien yang cocok atau memenuhi syarat pengantaran saat ini.</p>}
       {nextCursor && <button type="button" className="btn-secondary" disabled={searching} onClick={() => void loadPatients(nextCursor, true)}>Muat pasien lainnya</button>}
       <div className="flex justify-end border-t border-base pt-5"><button type="button" className="btn-primary inline-flex items-center gap-2"
-        disabled={!validAssignment} onClick={next}>Tinjau Pengantaran<ArrowRight size={17} /></button></div>
+        disabled={!validTrays} onClick={next}>Tinjau Pengantaran<ArrowRight size={17} /></button></div>
     </section>}
 
     {step === 2 && <section className="glass-panel p-5 sm:p-7 space-y-5">
@@ -293,8 +305,8 @@ function MissionContent() {
       <div className="space-y-3">{chosen.map((item, index) => <article key={item.mrn} className="rounded-2xl border border-base bg-white p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex gap-3"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#B34444]/10 text-sm font-bold text-[#B34444]">{index + 1}</span>
-            <div><h3 className="font-semibold txt-main">{item.fullName}</h3><p className="text-xs txt-sec">{item.roomName ?? item.roomCode} · Bed {item.bedNumber ?? item.bedId} · {item.requestCodes.length} permintaan obat</p></div></div>
-          <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-3 py-1 text-xs font-medium text-green-700"><CheckCircle2 size={14} />Siap ditinjau</span>
+            <div><h3 className="font-semibold txt-main">{item.fullName}</h3><p className="text-xs txt-sec">{item.roomName ?? item.roomCode} · Bed {item.bedNumber ?? item.bedId} · {item.approvedItems.length} permintaan obat</p></div></div>
+          {item.requestCodes.length > 0 && <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-3 py-1 text-xs font-medium text-green-700"><CheckCircle2 size={14} />{item.requestCodes.length} obat dipilih</span>}
         </div>
         <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-base pt-3">
           <label className="text-xs font-medium txt-main">Kompartemen khusus
@@ -309,22 +321,28 @@ function MissionContent() {
             setChosen((current) => current.filter((patient) => patient.mrn !== item.mrn));
           }}><Trash2 size={16} />Hapus pasien</button>
         </div>
-        {item.approvedItems.some((approved) => approved.resend) && <p className="mt-3 rounded-xl bg-warning/10 p-3 text-xs txt-main">
-          Kirim ulang: {item.approvedItems.filter((approved) => approved.resend).map((approved) => approved.medicineName).join(', ')} sudah pernah tiba di ruangan pasien ini.</p>}
-        <details className="mt-3 text-xs txt-sec"><summary className="cursor-pointer">Lihat {item.requestCodes.length} obat disetujui</summary>
-          <ul className="mt-2 space-y-1">{item.approvedItems.map((approved) =>
-            <li key={approved.requestCode}>{approved.medicineName} · <span className="font-mono">{approved.requestCode}</span></li>)}</ul></details>
+        <fieldset className="mt-3 text-sm"><legend className="text-xs font-medium txt-main">Obat yang dikirim</legend>
+          <ul className="mt-1">{item.approvedItems.map((approved) => <li key={approved.requestCode}>
+            <label className="flex min-h-11 cursor-pointer items-center gap-3">
+              <input type="checkbox" className="h-5 w-5 shrink-0 accent-[#B34444]" checked={item.requestCodes.includes(approved.requestCode)}
+                onChange={() => toggleRequest(item.mrn, approved.requestCode)} />
+              <span className="txt-main">{approved.medicineName} <span className="font-mono text-xs txt-sec">{approved.requestCode}</span>
+                {approved.note && <span className="block text-xs text-warning">Kirim ulang: {approved.note}. Centang hanya bila perlu dikirim lagi.</span>}</span>
+            </label></li>)}</ul>
+          {item.requestCodes.length === 0 && <p className="text-xs text-error">Pilih minimal satu obat untuk pasien ini.</p>}
+        </fieldset>
       </article>)}</div>
-      {!validAssignment && <p className="text-sm text-error">Pilihan pasien atau kompartemen tidak lagi valid. Periksa kembali.</p>}
+      {!validTrays && <p className="text-sm text-error">Pilihan pasien atau kompartemen tidak lagi valid. Periksa kembali.</p>}
       <div className="flex flex-wrap justify-between gap-3 border-t border-base pt-5">
         <button type="button" className="btn-secondary inline-flex items-center gap-2" onClick={() => { setError(''); setStep(1); }}><ArrowLeft size={17} />Pilih Pasien</button>
-        <button type="button" className="btn-primary inline-flex items-center gap-2" disabled={!validAssignment} onClick={next}>Atur Waktu<ArrowRight size={17} /></button>
+        <button type="button" className="btn-primary inline-flex items-center gap-2" disabled={!validAssignment} onClick={next}>{telemetry.simulated ? 'Atur Waktu' : 'Lanjut'}<ArrowRight size={17} /></button>
       </div>
     </section>}
 
     {step === 3 && <section className="glass-panel p-5 sm:p-7 space-y-6">
-      <div><h2 className="text-lg font-semibold txt-main">Atur Waktu dan Kirim</h2><p className="mt-1 text-sm txt-sec">Tentukan kapan pengantaran masuk antrean.</p></div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div><h2 className="text-lg font-semibold txt-main">{telemetry.simulated ? 'Atur Waktu dan Kirim' : 'Periksa dan Kirim'}</h2><p className="mt-1 text-sm txt-sec">{telemetry.simulated ? 'Tentukan kapan pengantaran masuk antrean.' : 'Periksa ringkasan, lalu kirim misi ke robot.'}</p></div>
+      {/* Jadwal hanya didukung simulator; backend menolaknya untuk robot fisik. */}
+      {telemetry.simulated && <div className="grid gap-3 sm:grid-cols-2">
         <label className={`cursor-pointer rounded-2xl border p-4 ${mode === 'NOW' ? 'border-[#EC1C24] bg-[#EC1C24]/5' : 'border-base bg-white'}`}>
           <input type="radio" name="send-mode" className="sr-only" checked={mode === 'NOW'} onChange={() => setMode('NOW')} />
           <span className="flex items-center gap-2 font-semibold txt-main"><Send size={18} className="text-[#B34444]" />Kirim Misi Sekarang</span>
@@ -335,7 +353,7 @@ function MissionContent() {
           <span className="flex items-center gap-2 font-semibold txt-main"><CalendarDays size={18} className="text-[#B34444]" />Kirim Misi Terjadwal</span>
           <span className="mt-1 block text-xs txt-sec">Simpan waktu paling awal untuk validasi ulang.</span>
         </label>
-      </div>
+      </div>}
       {mode === 'SCHEDULED' && <label className="block max-w-sm text-sm font-medium txt-main">Tanggal dan jam pengiriman
         <input type="datetime-local" className="input-field mt-2 block w-full" value={scheduledLocal}
           onChange={(event) => setScheduledLocal(event.target.value)} /></label>}
@@ -348,7 +366,7 @@ function MissionContent() {
         <p className="mt-3 text-xs txt-sec">Pembuatan atau penjadwalan misi tidak membuktikan robot berangkat maupun obat diterima.</p>
       </div>
       {mode === 'NOW' && (!selectedRobotConnected || telemetry.status !== 'IDLE') &&
-        <p className="rounded-xl bg-warning/10 p-3 text-xs text-warning">Robot belum siap untuk pengiriman sekarang. Anda dapat memilih penjadwalan bila data robot dan pasien valid.</p>}
+        <p className="rounded-xl bg-warning/10 p-3 text-xs text-warning">Robot belum siap untuk pengiriman sekarang.</p>}
       <div className="flex flex-wrap justify-between gap-3 border-t border-base pt-5">
         <button type="button" className="btn-secondary inline-flex items-center gap-2" onClick={() => { setError(''); setStep(2); }}><ArrowLeft size={17} />Tinjau Pengantaran</button>
         <button type="button" className="btn-primary inline-flex items-center gap-2" onClick={() => void submit()}

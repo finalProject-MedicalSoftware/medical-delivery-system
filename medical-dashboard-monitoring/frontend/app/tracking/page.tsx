@@ -81,7 +81,7 @@ export default function TrackingPage() {
         <div className="lg:col-span-4 min-w-0">
           {/* Pose card */}
           <section className="glass-panel tracking-panel p-5 space-y-3">
-            <div className="tracking-identity"><RobotArtwork variant="head" /><div><strong>{telemetry.robotId || 'NEVO'}</strong><span className="status-pill status-info">{selectedRobotConnected ? telemetry.mode : dict.common.noData}</span></div></div>
+            <div className="tracking-identity"><RobotArtwork variant="head" /><div><strong>{telemetry.name || telemetry.robotId || 'NEVO'}</strong><span className="status-pill status-info">{selectedRobotConnected ? telemetry.mode : dict.common.noData}</span></div></div>
             {selectedRobotHasTelemetry ? <>
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="bg-elevated p-3 rounded-xl border border-base">

@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { checkMonitoringToken } from "@/lib/monitoring";
 import { ITEMS_SELECT, ITEM_ROW_SELECT, deliveryItems } from "@/lib/delivery-items";
-import { ACTIVE_DELIVERY_STATUSES, deliveryStatusLabel } from "@/lib/delivery-status";
+import { SENDABLE_WHERE, deliveryStatusLabel } from "@/lib/delivery-status";
 import { hmiBrief } from "@/lib/hmi-brief";
 
 /**
@@ -40,7 +40,7 @@ export async function GET(req: NextRequest) {
 
   const { default: prisma } = await import("@/lib/prisma");
   const deliveries = await prisma.deliveryRequest.findMany({
-    where: { status: { in: ACTIVE_DELIVERY_STATUSES },
+    where: { AND: [SENDABLE_WHERE],
       prescriptionItem: { verificationStatus: "APPROVED" },
       prescription: { patient: { dischargedAt: null } }, // selesai rawat inap = tidak tampil lagi
       ...(after ? { OR: [

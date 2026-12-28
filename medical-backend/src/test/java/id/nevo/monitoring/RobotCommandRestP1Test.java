@@ -55,16 +55,16 @@ class RobotCommandRestP1Test {
     @Test
     void unknownRobotIs404AndNeverExecutes() {
         robotExists(0);
-        assertEquals(HttpStatus.NOT_FOUND, statusOf("CMD_CANCEL_MISSION", null));
+        assertEquals(HttpStatus.NOT_FOUND, statusOf("CMD_SET_SPEED", null));
         when(db.queryForObject(SQL, Integer.class, "NEVO-01")).thenReturn(null);
-        assertEquals(HttpStatus.NOT_FOUND, statusOf("CMD_CANCEL_MISSION", null));
+        assertEquals(HttpStatus.NOT_FOUND, statusOf("CMD_SET_SPEED", null));
         verifyNoInteractions(adapter);
     }
 
     @Test
-    void fourValidCommandsReturnCommandIdAndForwardToAdapter() {
+    void technicalCommandsReturnCommandIdAndForwardToAdapter() {
         robotExists(1);
-        for (String cmd : Set.of("CMD_CANCEL_MISSION", "CMD_RETURN_TO_DOCK", "CMD_TELEOP_DRIVE", "CMD_SET_SPEED")) {
+        for (String cmd : Set.of("CMD_TELEOP_DRIVE", "CMD_SET_SPEED")) {
             Map<String, Object> params = cmd.equals("CMD_SET_SPEED") ? Map.of("speed", 1.0) : null;
             var res = api.sendCommand("NEVO-01", new MissionApi.CommandReq(cmd, params), user);
 
@@ -75,6 +75,15 @@ class RobotCommandRestP1Test {
         }
     }
 
+    /** Mengubah siklus misi obat, jadi bukan jalan pintas kendali teknis OPERATOR. */
+    @Test
+    void missionLifecycleCommandsAreForbiddenAndNeverExecute() {
+        robotExists(1);
+        assertEquals(HttpStatus.FORBIDDEN, statusOf("CMD_CANCEL_MISSION", null));
+        assertEquals(HttpStatus.FORBIDDEN, statusOf("CMD_RETURN_TO_DOCK", null));
+        verifyNoInteractions(adapter);
+    }
+
     @Test
     void simulatedFlagTrueWhenAdapterIsSimulator() {
         SimulatedRobotService sim = mock(SimulatedRobotService.class);
@@ -82,7 +91,7 @@ class RobotCommandRestP1Test {
         var simApi = new MissionApi(db, provider, sim, null, null);
         robotExists(1);
 
-        var res = simApi.sendCommand("NEVO-01", new MissionApi.CommandReq("CMD_RETURN_TO_DOCK", null), user);
+        var res = simApi.sendCommand("NEVO-01", new MissionApi.CommandReq("CMD_TELEOP_DRIVE", null), user);
 
         assertEquals(true, res.get("simulated"));
     }

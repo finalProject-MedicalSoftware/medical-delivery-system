@@ -7,7 +7,7 @@ export interface TripEvent {
   payload?: unknown;
 }
 
-export type TripResult = "RUNNING" | "ARRIVED" | "HANDED_OVER" | "NOT_COLLECTED" | "CANCELLED" | "INTERRUPTED";
+export type TripResult = "RUNNING" | "ARRIVED" | "HANDED_OVER" | "TABLET_CONFIRMED" | "NOT_COLLECTED" | "CANCELLED" | "INTERRUPTED";
 
 export interface Trip {
   no: number;
@@ -23,6 +23,7 @@ export const TRIP_RESULT_LABELS: Record<TripResult, string> = {
   RUNNING: "Dalam perjalanan",
   ARRIVED: "Tiba di ruangan",
   HANDED_OVER: "Serah terima selesai",
+  TABLET_CONFIRMED: "Diambil, dikonfirmasi di tablet",
   NOT_COLLECTED: "Obat tidak diambil",
   CANCELLED: "Dibatalkan",
   INTERRUPTED: "Terputus, dikirim ulang",
@@ -59,9 +60,10 @@ export function groupTrips(events: TripEvent[]): Trip[] {
         }
         break;
       case "HANDOVER_CONFIRMED":
+      case "TABLET_CONFIRMED":
       case "NOT_COLLECTED":
         if (last?.result === "ARRIVED") {
-          last.result = e.statusAfter === "NOT_COLLECTED" ? "NOT_COLLECTED" : "HANDED_OVER";
+          last.result = e.statusAfter === "HANDOVER_CONFIRMED" ? "HANDED_OVER" : e.statusAfter;
           last.endedAt = e.createdAt;
         }
         break;

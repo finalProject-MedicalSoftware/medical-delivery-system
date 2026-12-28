@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import RobotMapDeploy from './RobotMapDeploy';
+import { robotLabel } from '../lib/robot-roster';
 import { RobotControlWorkspace } from '../robots/RobotControlWorkspace';
 import { confirmDialog } from '../components/Feedback';
 import MapViewer, { MapMetadata, WaypointItem } from './MapViewer';
@@ -42,7 +43,7 @@ type RoomItem = {
 };
 
 export default function MapsPage() {
-  const { user, request, selectedRobotId } = useApp();
+  const { user, request, selectedRobotId, robots } = useApp();
   const { dict, language } = useLanguage();
   const t = dict.maps;
   const locale = language === 'id' ? 'id-ID' : 'en-US';
@@ -254,6 +255,7 @@ export default function MapsPage() {
                     key={selectedMapId}
                     mapId={selectedMapId}
                     defaultRobotId={selectedRobotId}
+                    nameOf={(id) => robotLabel(robots, id)}
                     enabled={isOperator}
                     onRobotActive={async () => {
                       // Robot sudah memakai peta ini (ACK MAP_SELECTED SUCCESS) → web harus menunjuk peta yang sama untuk waypoint misi.

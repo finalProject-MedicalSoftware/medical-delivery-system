@@ -7,7 +7,7 @@ import { PERMISSION_CODES } from "@/lib/rbac";
 import { patientSchema } from "@/lib/validations";
 import { createPatient } from "@/lib/master-data";
 import { claimBedForPatient, releaseBedIfUnused } from "@/lib/bed-availability";
-import { ACTIVE_DELIVERY_STATUSES, requestStatusAfter } from "@/lib/delivery-status";
+import { ACTIVE_DELIVERY_STATUSES, lastVisitOutcome, requestStatusAfter, VISIT_OUTCOMES } from "@/lib/delivery-status";
 import { enqueueOutbox } from "@/lib/outbox";
 import { parseAllergies } from "@/lib/clinical";
 import { revalidatePath } from "next/cache";
@@ -224,14 +224,13 @@ export async function dischargePatientAction(
       const open = await tx.deliveryRequest.findMany({
         where: { prescription: { patientId }, status: { in: ["DELIVERY_REQUESTED", "PENDING_INTEGRATION", "IN_TRANSIT"] } },
         select: { id: true, requestCode: true, status: true,
-          events: { where: { statusAfter: { in: ["PENDING_INTEGRATION", "ARRIVED_AT_ROOM"] } }, select: { statusAfter: true } } },
+          events: { where: { statusAfter: { in: ["PENDING_INTEGRATION", ...VISIT_OUTCOMES] } }, orderBy: { createdAt: "asc" }, select: { statusAfter: true } } },
       });
       for (const d of open) {
         const notes = "Ditutup karena pasien selesai rawat inap";
-        const everArrived = d.events.some((e) => e.statusAfter === "ARRIVED_AT_ROOM");
         const changed = await tx.deliveryRequest.updateMany({
           where: { id: d.id, status: d.status },
-          data: { status: requestStatusAfter("CANCELLED", everArrived) },
+          data: { status: requestStatusAfter("CANCELLED", lastVisitOutcome(d.events)) },
         });
         if (changed.count !== 1) throw new Error("Status pengantaran baru saja berubah. Muat ulang halaman lalu coba lagi.");
         await tx.deliveryEvent.create({

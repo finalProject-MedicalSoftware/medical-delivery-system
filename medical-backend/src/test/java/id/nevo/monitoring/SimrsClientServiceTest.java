@@ -229,4 +229,14 @@ public class SimrsClientServiceTest {
             assertTrue(error.getMessage().contains("HTTP 302"));
         } finally { server.stop(0); }
     }
+
+    /** Hasil di tablet harus lolos daftar status; dulu NOT_COLLECTED ditolak di sini dan tidak pernah sampai ke SIMRS. */
+    @Test
+    void pickupOutcomesFromTheTabletAreAllowedStatuses() {
+        @SuppressWarnings("unchecked") var allowed = (java.util.Set<String>)
+                org.springframework.test.util.ReflectionTestUtils.getField(SimrsClientService.class, "MONITORING_STATUSES");
+        assertNotNull(allowed);
+        assertTrue(allowed.containsAll(java.util.Set.of("TABLET_CONFIRMED", "NOT_COLLECTED")));
+        assertFalse(allowed.contains("HANDOVER_CONFIRMED"));
+    }
 }

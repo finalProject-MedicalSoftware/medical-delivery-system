@@ -317,7 +317,8 @@ enum DeliveryStatus {
   IN_TRANSIT
   ARRIVED_AT_ROOM
   HANDOVER_CONFIRMED
-  NOT_COLLECTED // robot tiba tapi obat tidak diambil (timeout); terminal, perawat diberi tahu
+  TABLET_CONFIRMED // pengambilan dikonfirmasi di tablet robot; bukan bukti obat diminum, masih boleh dikirim ulang
+  NOT_COLLECTED // robot tiba tapi obat tidak diambil; boleh dikirim ulang setelah perawat menindaklanjuti
   CANCELLED
 }
 

@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { useApp } from '../../../components/AppShell';
 import { PageHeading } from '../../../components/NevoUI';
+import { robotLabel } from '../../../lib/robot-roster';
 
 type Schedule = { id: string; robot_id: string; created_by: string; state: string; scheduled_at: string;
   timezone: string; version: number; manifest_id?: string | null; last_error_code?: string | null;
@@ -12,7 +13,7 @@ type Schedule = { id: string; robot_id: string; created_by: string; state: strin
 
 export default function ScheduledMissionDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { request, user } = useApp();
+  const { request, user, robots } = useApp();
   const [item, setItem] = useState<Schedule | null>(null);
   const [localTime, setLocalTime] = useState('');
   const [error, setError] = useState('');
@@ -44,7 +45,7 @@ export default function ScheduledMissionDetailPage() {
     <Link href="/monitoring" className="btn-secondary inline-flex">Kembali ke Monitoring</Link>
     {error && <p role="alert" className="text-error">{error}</p>}
     {item && <section className="glass-panel p-5 space-y-3 text-sm">
-      <p>Status: <strong>{item.state}</strong></p><p>Robot: {item.robot_id}</p>
+      <p>Status: <strong>{item.state}</strong></p><p>Robot: {robotLabel(robots, item.robot_id)}</p>
       <p>Waktu: {new Date(item.scheduled_at).toLocaleString()} ({item.timezone})</p>
       <p>Upaya aktivasi: {item.activation_attempts}</p>
       {item.last_error_code && <p className="text-error">Alasan tahan: {item.last_error_code}</p>}

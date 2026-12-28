@@ -8,6 +8,7 @@ import { useLanguage } from '../components/LanguageProvider';
 import { RobotArtwork } from '../components/NevoUI';
 import VoiceCallPanel from '../components/VoiceCallPanel';
 import { missionStatusLabel } from '../lib/mission-status';
+import { robotLabel } from '../lib/robot-roster';
 
 type Delivery = { requestCode: string; status: string; roomName?: string; roomCode?: string; requestedAt?: string; patient?: { mrn?: string; roomCode?: string; bedNumber?: string } };
 type Mission = { id: string; status: string; waypointName?: string; roomCode?: string };
@@ -92,7 +93,7 @@ export default function NurseDashboard({ picker }: { picker: ReactNode }) {
           {schedules.rows && !upcoming.length && !schedules.error && <p>{t('Belum ada jadwal.', 'No upcoming schedules.')}</p>}
           <ul className="nurse-schedules">{upcoming.map(row => <li key={row.id}>
             <time dateTime={row.scheduled_at}>{new Date(row.scheduled_at).toLocaleString(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time>
-            <Link href={`/missions/schedules/${row.id}`}>Robot {row.robot_id}</Link>
+            <Link href={`/missions/schedules/${row.id}`}>Robot {robotLabel(robots, row.robot_id)}</Link>
             <small>{row.state === 'VALIDATION_HOLD' ? t('Perlu ditinjau', 'Needs review') : row.state === 'ACTIVATION_PENDING' ? t('Menunggu aktivasi', 'Awaiting activation') : t('Terjadwal', 'Scheduled')}</small>
           </li>)}</ul>
         </section>

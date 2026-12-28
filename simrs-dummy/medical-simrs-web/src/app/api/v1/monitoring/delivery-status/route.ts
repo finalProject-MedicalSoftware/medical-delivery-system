@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { checkMonitoringToken, getMonitoringActorId } from "@/lib/monitoring";
 import { revalidatePath } from "next/cache";
 import { DeliveryStatus, Prisma } from "@prisma/client";
-import { DELIVERY_STATUS_LABELS, DELIVERY_TRANSITIONS, isResend, requestStatusAfter } from "@/lib/delivery-status";
+import { DELIVERY_STATUS_LABELS, DELIVERY_TRANSITIONS, isResend, lastVisitOutcome, requestStatusAfter, VISIT_OUTCOMES } from "@/lib/delivery-status";
 import { enqueueOutbox } from "@/lib/outbox";
 
 /**
@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
     where: { requestCode },
     include: {
       prescription: { select: { patient: { select: { dischargedAt: true } } } },
-      events: { where: { statusAfter: { in: ["PENDING_INTEGRATION", "ARRIVED_AT_ROOM"] } }, select: { statusAfter: true } },
+      events: { where: { statusAfter: { in: ["PENDING_INTEGRATION", ...VISIT_OUTCOMES] } }, orderBy: { createdAt: "asc" }, select: { statusAfter: true } },
     },
   });
   if (!delivery) {
@@ -177,7 +177,13 @@ export async function POST(req: NextRequest) {
       { status: 422 }
     );
   }
-  const nextStatus = requestStatusAfter(to, delivery.events.some((e) => e.statusAfter === "ARRIVED_AT_ROOM"));
+  if (delivery.status === "NOT_COLLECTED" && to === "PENDING_INTEGRATION" && !delivery.notCollectedAckAt) {
+    return Response.json(
+      { error: "Obat yang tidak diambil harus ditindaklanjuti perawat di SIMRS sebelum dikirim ulang" },
+      { status: 422 }
+    );
+  }
+  const nextStatus = requestStatusAfter(to, lastVisitOutcome(delivery.events));
   const tripNo = delivery.events.filter((e) => e.statusAfter === "PENDING_INTEGRATION").length +
     (to === "PENDING_INTEGRATION" ? 1 : 0);
 
@@ -196,7 +202,8 @@ export async function POST(req: NextRequest) {
     await prisma.$transaction(async (tx) => {
       const changed = await tx.deliveryRequest.updateMany({
         where: { id: delivery.id, status: delivery.status },
-        data: { status: nextStatus },
+        // Kejadian tidak diambil yang baru perlu ditindaklanjuti lagi.
+        data: { status: nextStatus, ...(to === "NOT_COLLECTED" ? { notCollectedAckAt: null, notCollectedAckBy: null } : {}) },
       });
       if (changed.count !== 1) throw new Error("DELIVERY_STATUS_CONFLICT");
 

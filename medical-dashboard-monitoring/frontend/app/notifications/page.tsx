@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useApp } from '../components/AppShell';
+import { robotLabel } from '../lib/robot-roster';
 import { useLanguage } from '../components/LanguageProvider';
 import { PageHeading } from '../components/NevoUI';
 import Pagination, { boundedPage, PAGE_SIZE } from '../components/Pagination';
@@ -19,7 +20,7 @@ type Tab = 'activity' | 'calls' | 'interactions';
 const PATHS: Record<Tab, string> = { activity: 'missions/activity', calls: 'voice/logs?limit=100', interactions: 'hmi-reports?limit=200' };
 
 export default function NotificationsPage() {
-  const { request } = useApp();
+  const { request, robots } = useApp();
   const { dict, language } = useLanguage();
   const [tab, setTab] = useState<Tab>('activity');
   const [page, setPage] = useState(1);
@@ -148,21 +149,21 @@ export default function NotificationsPage() {
       {tab === 'activity' ? <ul className="plain-history">
         {(filteredEvents ?? []).slice(start, start + PAGE_SIZE).map(event => <li key={event.id}>
           <div><strong>{eventLabel(event.status)}</strong>
-            <p>{[event.roomCode, `Robot ${event.robotId}`, event.tripNo > 1 && t(`pengiriman ke-${event.tripNo}`, `delivery #${event.tripNo}`)].filter(Boolean).join(' · ')}</p>
+            <p>{[event.roomCode, `Robot ${robotLabel(robots, event.robotId)}`, event.tripNo > 1 && t(`pengiriman ke-${event.tripNo}`, `delivery #${event.tripNo}`)].filter(Boolean).join(' · ')}</p>
             {event.message && <p>{event.message}</p>}</div>
           <time dateTime={event.happenedAt}>{new Date(event.happenedAt).toLocaleString(locale)}</time>
           <Link className="text-accent font-semibold" href={`/missions/${event.missionId}`}>{dict.missions.viewDetail}</Link>
         </li>)}
       </ul> : tab === 'calls' ? <ul className="plain-history">
         {(calls ?? []).slice(start, start + PAGE_SIZE).map(call => <li key={call.call_id}>
-          <div><strong>{states[call.state] ?? t('Status tidak diketahui', 'Unknown status')}</strong><p>Robot {call.robot_id} · {call.caller_username}</p></div>
+          <div><strong>{states[call.state] ?? t('Status tidak diketahui', 'Unknown status')}</strong><p>Robot {robotLabel(robots, call.robot_id)} · {call.caller_username}</p></div>
           <time dateTime={call.created_at}>{new Date(call.created_at).toLocaleString(locale)}</time>
           <span>{call.duration_seconds == null ? '—' : `${call.duration_seconds} ${t('dtk', 'sec')}`}</span>
         </li>)}
       </ul> : <ul className="plain-history">
         {(reports ?? []).slice(start, start + PAGE_SIZE).map(r => <li key={r.missionId}>
           <div><strong>{outcomes[r.outcome] ?? t('Hasil tidak diketahui', 'Unknown outcome')}{r.simulated ? ` (${t('simulasi', 'simulated')})` : ''}</strong>
-            <p>{r.roomCode} · Robot {r.robotId} · {t('penjelasan', 'explanation')} {duration(seconds(r.arrivedAt, r.presentDoneAt))}</p>
+            <p>{r.roomCode} · Robot {robotLabel(robots, r.robotId)} · {t('penjelasan', 'explanation')} {duration(seconds(r.arrivedAt, r.presentDoneAt))}</p>
             {reportDetail(r) && <p>{reportDetail(r)}</p>}</div>
           <time dateTime={r.arrivedAt ?? r.createdAt}>{new Date(r.arrivedAt ?? r.createdAt).toLocaleString(locale)}</time>
           <Link className="text-accent font-semibold" href={`/missions/${r.missionId}`}>{dict.missions.viewDetail}</Link>

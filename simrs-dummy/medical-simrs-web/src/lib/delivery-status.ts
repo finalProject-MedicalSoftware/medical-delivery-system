@@ -20,6 +20,7 @@ export const DELIVERY_STATUS_LABELS: Record<DeliveryStatus, string> = {
   IN_TRANSIT: "Dalam Perjalanan",
   ARRIVED_AT_ROOM: "Tiba di Ruangan",
   HANDOVER_CONFIRMED: "Serah Terima Selesai",
+  TABLET_CONFIRMED: "Dikonfirmasi di Tablet",
   NOT_COLLECTED: "Obat Tidak Diambil",
   CANCELLED: "Dibatalkan",
 };
@@ -30,6 +31,7 @@ export const DELIVERY_STATUS_TONES: Record<DeliveryStatus, string> = {
   IN_TRANSIT: "sky",
   ARRIVED_AT_ROOM: "emerald",
   HANDOVER_CONFIRMED: "teal",
+  TABLET_CONFIRMED: "teal",
   NOT_COLLECTED: "rose",
   CANCELLED: "slate",
 };
@@ -57,18 +59,30 @@ export const DELIVERY_TRANSITIONS: Partial<Record<DeliveryStatus, DeliveryStatus
   // PENDING_INTEGRATION dari IN_TRANSIT/ARRIVED_AT_ROOM = kirim ulang oleh NEVO, hanya selama pasien masih dirawat.
   IN_TRANSIT: ["ARRIVED_AT_ROOM", "CANCELLED", "PENDING_INTEGRATION"],
   // HANDOVER_CONFIRMED: edge historis, dikecualikan receiver mesin.
-  // NOT_COLLECTED boleh dilaporkan robot/backend (timeout pengambilan); terminal.
-  ARRIVED_AT_ROOM: ["HANDOVER_CONFIRMED", "NOT_COLLECTED", "PENDING_INTEGRATION"],
+  // TABLET_CONFIRMED/NOT_COLLECTED dilaporkan backend dari hasil di tablet robot.
+  ARRIVED_AT_ROOM: ["HANDOVER_CONFIRMED", "TABLET_CONFIRMED", "NOT_COLLECTED", "PENDING_INTEGRATION"],
+  TABLET_CONFIRMED: ["PENDING_INTEGRATION"],
+  // Receiver menolak kirim ulang sebelum perawat menandai obatnya sudah diambil kembali (notCollectedAckAt).
+  NOT_COLLECTED: ["PENDING_INTEGRATION"],
 };
+
+/** Hasil kunjungan robot yang sudah pernah tiba di pasien. */
+export const VISIT_OUTCOMES = ["ARRIVED_AT_ROOM", "TABLET_CONFIRMED", "NOT_COLLECTED"] as const;
+const isVisitOutcome = (s: string): s is (typeof VISIT_OUTCOMES)[number] => (VISIT_OUTCOMES as readonly string[]).includes(s);
+
+/** Hasil kunjungan terakhir dari riwayat (urut waktu naik); null = robot belum pernah tiba. */
+export function lastVisitOutcome(events: { statusAfter: string }[]): DeliveryStatus | null {
+  return events.map((e) => e.statusAfter).filter(isVisitOutcome).at(-1) ?? null;
+}
 
 /** Kirim ulang: robot berangkat lagi untuk permintaan yang sudah pernah jalan. */
 export function isResend(from: string, to: string): boolean {
-  return to === "PENDING_INTEGRATION" && (from === "ARRIVED_AT_ROOM" || from === "IN_TRANSIT");
+  return to === "PENDING_INTEGRATION" && (from === "IN_TRANSIT" || isVisitOutcome(from));
 }
 
-/** Perjalanan ulang yang batal tidak menutup permintaan yang obatnya sudah pernah tiba. */
-export function requestStatusAfter(to: DeliveryStatus, everArrived: boolean): DeliveryStatus {
-  return to === "CANCELLED" && everArrived ? "ARRIVED_AT_ROOM" : to;
+/** Perjalanan ulang yang batal mengembalikan hasil kunjungan sebelumnya, tidak menutup permintaannya. */
+export function requestStatusAfter(to: DeliveryStatus, previous: DeliveryStatus | null): DeliveryStatus {
+  return to === "CANCELLED" && previous ? previous : to;
 }
 
 /** Status pengantaran yang masih berjalan (untuk read API monitoring). */
@@ -78,6 +92,18 @@ export const ACTIVE_DELIVERY_STATUSES: DeliveryStatus[] = [
   "IN_TRANSIT",
   "ARRIVED_AT_ROOM",
 ];
+
+/**
+ * Filter Prisma: permintaan yang boleh dimasukkan ke misi, termasuk kirim ulang. Lebih luas dari status aktif:
+ * obat yang sudah dikonfirmasi di tablet, dan obat tidak diambil yang sudah ditindaklanjuti perawat.
+ * Jangan dipakai untuk aturan "pengantaran masih berjalan" (mis. kunci pindah ruang).
+ */
+export const SENDABLE_WHERE = {
+  OR: [
+    { status: { in: [...ACTIVE_DELIVERY_STATUSES, "TABLET_CONFIRMED"] as DeliveryStatus[] } },
+    { status: "NOT_COLLECTED" as DeliveryStatus, notCollectedAckAt: { not: null } },
+  ],
+};
 
 /**
  * Pengantaran baru masuk web monitoring setelah petugas menekan "Kirim ke Robot"
@@ -98,6 +124,7 @@ export const MONITORING_VISIBLE_WHERE = {
           "IN_TRANSIT",
           "ARRIVED_AT_ROOM",
           "HANDOVER_CONFIRMED",
+          "TABLET_CONFIRMED",
           "NOT_COLLECTED",
         ] as DeliveryStatus[],
       },
