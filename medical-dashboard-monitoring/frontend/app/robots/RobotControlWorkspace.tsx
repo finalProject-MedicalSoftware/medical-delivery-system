@@ -396,7 +396,11 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
         {teleopOn && <div className="robot-control-panel glass-panel p-5 space-y-3">
           <h2 className="section-title">Teleop (Manual)</h2>
           {!connected && <p role="status" className="rounded-xl bg-warning/10 text-warning p-3 text-xs">{language === 'id' ? 'Koneksi robot belum tersedia. Periksa Pengaturan Sistem sebelum mengendalikan robot.' : 'Robot connection unavailable. Check System Settings before controlling the robot.'}</p>}
-          {connected && targetId && !canMove && <p role="status" className="rounded-xl bg-warning/10 text-warning p-3 text-xs">{language === 'id' ? 'Gerak manual diblokir sampai autentikasi perangkat tersedia. Status koneksi bukan bukti READY.' : 'Manual movement is blocked until device authentication is available. Connection is not proof of READY.'}</p>}
+          {connected && targetId && !canMove && <p role="status" className="rounded-xl bg-warning/10 text-warning p-3 text-xs">{!motionAllowed
+            ? (language === 'id' ? 'Gerak robot sedang dimatikan di server. Dinyalakan hanya saat uji dimulai dan ada petugas di dekat robot.' : 'Robot movement is turned off on the server. It is turned on only when a test starts and staff are next to the robot.')
+            : user?.role?.toUpperCase() !== 'OPERATOR'
+              ? (language === 'id' ? 'Hanya OPERATOR yang boleh menggerakkan robot secara manual.' : 'Only an OPERATOR may move the robot manually.')
+              : (language === 'id' ? 'Robot ini belum tersambung ke server. Nyalakan robot atau periksa internetnya.' : 'This robot is not connected to the server. Turn it on or check its internet.')}</p>}
           {controlUncertain && <p role="alert" className="rounded-xl bg-error/10 text-error p-3 text-xs">{language === 'id' ? 'Koneksi terputus saat kendali aktif. Gerakan lokal dihentikan, tetapi penghentian robot belum dapat dipastikan. Periksa robot sebelum melanjutkan.' : 'Connection lost during control. Local motion stopped, but robot stop is unconfirmed. Check the robot before continuing.'}</p>}
           {streamError && <p className="text-xs text-error">SSE: {streamError} — periksa Pengaturan Sistem.</p>}
           {actionError && <p className="text-xs text-error">{actionError}</p>}
