@@ -244,7 +244,7 @@ public class MissionApi {
                 "(SELECT min(dc.compartment_no) FROM t_delivery_compartment dc WHERE dc.mission_id=m.id) AS \"compartmentNo\", " +
                 "(SELECT min(e.happened_at) FROM h_mission_event e WHERE e.mission_id=m.id AND e.status='EXECUTING') AS \"startedAt\", " +
                 "(SELECT min(e.happened_at) FROM h_mission_event e WHERE e.mission_id=m.id AND e.status='SUCCEEDED') AS \"arrivedAt\", " +
-                "(SELECT e.message FROM h_mission_event e WHERE e.mission_id=m.id ORDER BY e.happened_at DESC, e.id DESC LIMIT 1) AS \"note\", " +
+                "(SELECT regexp_replace(e.message, ' oleh (?!manusia).*$', '') FROM h_mission_event e WHERE e.mission_id=m.id ORDER BY e.happened_at DESC, e.id DESC LIMIT 1) AS \"note\", " +
                 "r.outcome, r.arrived_at AS \"tabletArrivedAt\", r.present_done_at AS \"presentDoneAt\", r.finished_at AS \"finishedAt\" " +
                 "FROM t_mission m LEFT JOIN h_hmi_report r ON r.mission_id=m.id " +
                 "WHERE m.mission_source IS DISTINCT FROM 'RETURN_HOME' ORDER BY m.created_at DESC, m.manifest_sequence DESC LIMIT ?",
