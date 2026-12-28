@@ -218,14 +218,21 @@ public class MissionApi {
         return missions;
     }
 
+    /** Pengiriman ke berapa untuk permintaan obat yang sama; misi yang tidak pernah berangkat tidak dihitung. */
+    private static final String TRIP_NO =
+            "(SELECT count(*) FROM t_mission p WHERE p.request_code=m.request_code AND p.created_at<=m.created_at AND " +
+            "(p.id=m.id OR EXISTS (SELECT 1 FROM h_mission_event pe WHERE pe.mission_id=p.id AND pe.status='EXECUTING')))";
+
     @GetMapping("/missions/activity")
     public List<Map<String, Object>> getMissionActivity() {
         return db.queryForList("SELECT e.id, e.mission_id AS \"missionId\", e.status::text AS status, " +
-                "e.happened_at AS \"happenedAt\", m.robot_id AS \"robotId\" " +
+                "e.happened_at AS \"happenedAt\", m.robot_id AS \"robotId\", e.message, " +
+                "m.room_code AS \"roomCode\", " + TRIP_NO + " AS \"tripNo\" " +
                 "FROM h_mission_event e JOIN t_mission m ON m.id=e.mission_id " +
                 "WHERE m.mission_source IS DISTINCT FROM 'RETURN_HOME' " +
-                "AND e.status::text IN ('CREATED','SUBMITTED','BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED'," +
-                "'QUEUED','EXECUTING','SUCCEEDED','FAILED','CANCELLED','UNKNOWN') " +
+                // Langkah internal (diserahkan, divalidasi, diterima robot) hanya ada di detail misi.
+                "AND (e.status::text IN ('CREATED','QUEUED','EXECUTING','SUCCEEDED','FAILED','CANCELLED','UNKNOWN') " +
+                "OR (e.status::text='BACKEND_ACCEPTED' AND e.source='GATEWAY')) " +
                 "ORDER BY e.happened_at DESC, e.id DESC LIMIT 100");
     }
 
@@ -280,6 +287,7 @@ public class MissionApi {
                 id
         );
         mission.put("events", events);
+        mission.put("tripNo", db.queryForObject("SELECT " + TRIP_NO + " FROM t_mission m WHERE m.id=?", Integer.class, id));
         return mission;
     }
 
@@ -317,10 +325,12 @@ public class MissionApi {
         if (realMissions != null) {
             String robotId = realMissions.cancelMission(id, user.getName());
             if (robotId == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Misi tidak ditemukan atau sudah tidak aktif");
-            // Hentikan navigasi robot juga (perintah henti, bukan gerak); gagal kirim tidak membatalkan pembatalan di backend.
+            // Robot mengosongkan antrean lalu pulang ke home base; gagal kirim tidak membatalkan pembatalan di backend.
+            // robotNotified = perintah diterima gateway, bukan bukti robot sudah berhenti.
+            boolean robotNotified = true;
             try { robotAdapter.executeCommand(UUID.randomUUID(), robotId, "CMD_CANCEL_MISSION", user.getName(), Map.of()); }
-            catch (RuntimeException e) { /* robot offline: status misi tetap CANCELLED */ }
-            return Map.of("id", id.toString(), "status", "CANCELLED");
+            catch (RuntimeException e) { robotNotified = false; /* robot offline: status misi tetap CANCELLED */ }
+            return Map.of("id", id.toString(), "status", "CANCELLED", "robotNotified", robotNotified);
         }
         try {
             return simulator().cancelMission(id, user.getName());

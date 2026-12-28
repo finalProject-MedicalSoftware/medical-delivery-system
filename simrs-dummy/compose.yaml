@@ -27,6 +27,8 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      # Jam di halaman SIMRS dirender di server; database tetap UTC.
+      TZ: ${SIMRS_TZ:-Asia/Jakarta}
       DATABASE_URL: postgresql://simrs_app:${SIMRS_DB_PASSWORD:?Set SIMRS_DB_PASSWORD in simrs-dummy/.env}@simrs-postgres:5432/simrs_dummy?schema=public
       NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?Set NEXTAUTH_SECRET in simrs-dummy/.env}
@@ -84,6 +86,7 @@ services:
       NEVO_HMI_INTEGRATION_ENABLED: ${NEVO_HMI_INTEGRATION_ENABLED:-false}
       NEVO_VOICE_ENABLED: ${NEVO_VOICE_ENABLED:-false}
       NEVO_VOICE_SYNTHETIC_ENABLED: ${NEVO_VOICE_SYNTHETIC_ENABLED:-false}
+      NEVO_VOICE_GATEWAY_ENABLED: ${NEVO_VOICE_GATEWAY_ENABLED:-false}
       NEVO_FORWARD_HEADERS_STRATEGY: ${NEVO_FORWARD_HEADERS_STRATEGY:-none}
       # sim = robot simulasi bawaan; real = robot fisik lewat gateway (butuh ROBOT_MODE=real di simrs-dummy/.env)
       ROBOT_MODE: ${ROBOT_MODE:-sim}

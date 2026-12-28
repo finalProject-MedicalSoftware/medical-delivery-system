@@ -38,8 +38,10 @@ export const outboxTypeFor = (from: string | null, to: string): OutboxType => {
 export const outboxIdempotencyKey = (
   requestCode: string,
   from: string | null,
-  to: string
-): string => `simrs:${requestCode}:${from ?? ""}:${to}`;
+  to: string,
+  // Perjalanan ke-n; transisi yang sama berulang saat obat dikirim ulang.
+  tripNo = 1
+): string => `simrs:${requestCode}:${from ?? ""}:${to}${tripNo > 1 ? `:${tripNo}` : ""}`;
 
 export interface OutboxEnvelope {
   v: 1;
@@ -84,6 +86,7 @@ export interface OutboxInput {
   actor?: string | null;
   bedId?: string | null;
   roomCode?: string | null;
+  tripNo?: number;
 }
 
 /**
@@ -107,7 +110,7 @@ export async function enqueueOutbox(
 ): Promise<void> {
   if (!shouldPublish(input.from, input.to)) return;
   const type = outboxTypeFor(input.from, input.to);
-  const idempotencyKey = outboxIdempotencyKey(input.requestCode, input.from, input.to);
+  const idempotencyKey = outboxIdempotencyKey(input.requestCode, input.from, input.to, input.tripNo);
 
   const data: Record<string, unknown> =
     type === "HANDOVER_CONFIRMED"

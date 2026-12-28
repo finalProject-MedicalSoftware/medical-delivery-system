@@ -6,14 +6,16 @@ import { PageHeading } from '../components/NevoUI';
 import { useApp } from '../components/AppShell';
 import { useLanguage } from '../components/LanguageProvider';
 import { statusPillClass, missionStatusLabel } from '../lib/mission-status';
+import { cancelMission } from '../lib/cancel-mission';
+import { toast } from '../components/Feedback';
 
 import Pagination, { boundedPage, PAGE_SIZE } from '../components/Pagination';
 import {
-  Search, ChevronRight, RefreshCw,
+  Search, ChevronRight, RefreshCw, Ban,
 } from 'lucide-react';
 
 export default function MonitoringPage() {
-  const { request } = useApp();
+  const { request, user } = useApp();
   const { dict, language } = useLanguage();
   const t = dict.missions;
   const translate = (id: string, en: string) => language === 'id' ? id : en;
@@ -23,6 +25,8 @@ export default function MonitoringPage() {
   const [missionPage, setMissionPage] = useState(1);
   const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const canCancel = user?.role?.toUpperCase() === 'PERAWAT'; // OPERATOR hanya memantau (AGENTS 8.1); backend juga menolak
 
   const loadMissions = useCallback((silent = false) => {
     if (!silent) setLoading(true);
@@ -38,6 +42,17 @@ export default function MonitoringPage() {
     const timer = window.setInterval(() => loadMissions(true), 5000);
     return () => window.clearInterval(timer);
   }, [loadMissions]);
+
+  const cancel = async (id: string) => {
+    setCancelling(id);
+    try {
+      if (await cancelMission(request, id, language)) loadMissions(true);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setCancelling(null);
+    }
+  };
 
   // Perjalanan teknis pulang ke homebase tidak dihitung sebagai pengantaran obat.
   const robotMissions = missions.filter((mission) => mission.status === 'EXECUTING' && mission.missionSource !== 'RETURN_HOME');
@@ -163,6 +178,12 @@ export default function MonitoringPage() {
                       >
                         {t.viewDetail} <ChevronRight size={13} />
                       </Link>
+                      {canCancel && (
+                        <button type="button" onClick={() => void cancel(m.id)} disabled={cancelling !== null}
+                          className="btn-danger text-xs mt-2 ml-auto flex items-center gap-1.5">
+                          <Ban size={13} /> {t.cancelMission}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))

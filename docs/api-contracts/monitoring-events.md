@@ -81,8 +81,23 @@ Body:
   edge serah-terima):
   - `DELIVERY_REQUESTED` ke `PENDING_INTEGRATION, CANCELLED`
   - `PENDING_INTEGRATION` ke `IN_TRANSIT, CANCELLED`
-  - `IN_TRANSIT` ke `ARRIVED_AT_ROOM, CANCELLED`
-  - `ARRIVED_AT_ROOM` ke daftar kosong (lemparan apa pun → `422`)
+  - `IN_TRANSIT` ke `ARRIVED_AT_ROOM, CANCELLED, PENDING_INTEGRATION`
+  - `ARRIVED_AT_ROOM` ke `NOT_COLLECTED, PENDING_INTEGRATION`
+- **Kirim ulang** (sejak 2026-12-28): `PENDING_INTEGRATION` dari
+  `ARRIVED_AT_ROOM` atau `IN_TRANSIT` berarti robot berangkat lagi untuk
+  permintaan yang sama. Hanya diterima selama pasien masih dirawat;
+  setelah selesai rawat inap dijawab `422`. Setiap perjalanan tercatat
+  sebagai event tersendiri.
+- `CANCELLED` pada perjalanan ulang tidak menutup permintaan yang obatnya
+  sudah pernah tiba: event tercatat, status permintaan kembali ke
+  `ARRIVED_AT_ROOM`. Respons memuat `requestStatus` = status permintaan
+  setelah perubahan.
+- Outbox: mulai perjalanan ke-2, `idempotencyKey` diberi akhiran `:<n>`
+  (`simrs:{requestCode}:{from}:{to}:2`).
+- `GET active-deliveries` tidak lagi memuat permintaan pasien yang sudah
+  selesai rawat inap. Saat pasien selesai rawat inap, permintaan yang
+  belum tiba ditutup (`CANCELLED`); proses itu ditolak bila robot sedang
+  mengantar obat pasien tersebut.
 
 ### 4.1 Idempotency
 

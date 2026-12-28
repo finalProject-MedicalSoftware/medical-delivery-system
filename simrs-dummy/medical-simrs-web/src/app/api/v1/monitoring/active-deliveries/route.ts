@@ -42,6 +42,7 @@ export async function GET(req: NextRequest) {
   const deliveries = await prisma.deliveryRequest.findMany({
     where: { status: { in: ACTIVE_DELIVERY_STATUSES },
       prescriptionItem: { verificationStatus: "APPROVED" },
+      prescription: { patient: { dischargedAt: null } }, // selesai rawat inap = tidak tampil lagi
       ...(after ? { OR: [
         { requestedAt: { lt: after.requestedAt } },
         { requestedAt: after.requestedAt, id: { lt: after.id } },

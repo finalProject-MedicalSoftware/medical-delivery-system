@@ -53,6 +53,12 @@ public class MissionPlanningService {
     private Map<String, Object> dispatchReal(ManifestRequest request, String userName, UUID scheduleId) {
         if (scheduleId != null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Jadwal misi hanya tersedia untuk lifecycle simulator");
         if (blank(request.robotId())) throw bad("Robot target wajib diisi");
+        UUID requestId = request.requestId();
+        String fingerprint = requestId == null ? null : fingerprint(request);
+        if (requestId != null) {
+            DispatchOutcome previous = existingRequest(requestId, fingerprint);
+            if (previous != null) return response(previous, "ALREADY_ACCEPTED");
+        }
         real.requireDispatchable(request.robotId());
         validateShape(request.items(), real.getCompartmentCount());
         List<PreparedItem> prepared = new ArrayList<>();
@@ -61,7 +67,24 @@ public class MissionPlanningService {
         List<RealMissionService.Stop> stops = new ArrayList<>();
         for (PreparedItem p : prepared) stops.add(new RealMissionService.Stop(p.waypointId(), p.roomCode(), p.bedId(),
                 p.patientMrn(), p.requestCode(), p.compartmentNo(), p.placementUpdatedAt(), p.source(), p.requestCodes()));
-        return real.dispatchManifest(request.robotId(), stops, userName, manifestId);
+        // Kirim ulang obat yang sudah tiba boleh; klik ganda dan dua perawat bersamaan tidak boleh membuat dua perjalanan.
+        // Perintah ke robot dikirim setelah commit supaya ACK robot selalu menemukan misinya.
+        RealMissionService.Prepared ready = transactions.execute(ignored -> {
+            db.query("SELECT pg_advisory_xact_lock(hashtext(?))", (rs, n) -> 0, "real-dispatch");
+            if (requestId != null && db.update("INSERT INTO t_manifest_request(request_id,payload_fingerprint,manifest_id,robot_id,activation_status) " +
+                    "VALUES (?,?,?,?,'REQUESTED') ON CONFLICT (request_id) DO NOTHING", requestId, fingerprint, manifestId, request.robotId()) == 0) return null;
+            real.requireDispatchable(request.robotId());
+            real.requireNotOnTheWay(stops);
+            return real.prepareManifest(request.robotId(), stops, userName, manifestId);
+        });
+        if (ready == null) return response(existingRequest(requestId, fingerprint), "ALREADY_ACCEPTED");
+        try {
+            return real.sendManifest(request.robotId(), ready, userName, manifestId);
+        } catch (ResponseStatusException e) {
+            // Perintah tidak sampai: lepaskan klaim agar tombol Kirim bisa dicoba lagi.
+            if (requestId != null) db.update("DELETE FROM t_manifest_request WHERE request_id=? AND manifest_id=?", requestId, manifestId);
+            throw e;
+        }
     }
 
     private Map<String, Object> dispatchInternal(ManifestRequest request, String userName,

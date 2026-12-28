@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { checkMonitoringToken, getMonitoringActorId } from "@/lib/monitoring";
 import { revalidatePath } from "next/cache";
 import { DeliveryStatus, Prisma } from "@prisma/client";
-import { DELIVERY_STATUS_LABELS, DELIVERY_TRANSITIONS } from "@/lib/delivery-status";
+import { DELIVERY_STATUS_LABELS, DELIVERY_TRANSITIONS, isResend, requestStatusAfter } from "@/lib/delivery-status";
 import { enqueueOutbox } from "@/lib/outbox";
 
 /**
@@ -121,6 +121,10 @@ export async function POST(req: NextRequest) {
   const { default: prisma } = await import("@/lib/prisma");
   const delivery = await prisma.deliveryRequest.findUnique({
     where: { requestCode },
+    include: {
+      prescription: { select: { patient: { select: { dischargedAt: true } } } },
+      events: { where: { statusAfter: { in: ["PENDING_INTEGRATION", "ARRIVED_AT_ROOM"] } }, select: { statusAfter: true } },
+    },
   });
   if (!delivery) {
     return Response.json(
@@ -167,6 +171,16 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (isResend(delivery.status, to) && delivery.prescription.patient.dischargedAt) {
+    return Response.json(
+      { error: "Pasien sudah selesai rawat inap; obat tidak dapat dikirim ulang" },
+      { status: 422 }
+    );
+  }
+  const nextStatus = requestStatusAfter(to, delivery.events.some((e) => e.statusAfter === "ARRIVED_AT_ROOM"));
+  const tripNo = delivery.events.filter((e) => e.statusAfter === "PENDING_INTEGRATION").length +
+    (to === "PENDING_INTEGRATION" ? 1 : 0);
+
   const actorId = await getMonitoringActorId();
   if (!actorId) {
     return Response.json(
@@ -182,7 +196,7 @@ export async function POST(req: NextRequest) {
     await prisma.$transaction(async (tx) => {
       const changed = await tx.deliveryRequest.updateMany({
         where: { id: delivery.id, status: delivery.status },
-        data: { status: to },
+        data: { status: nextStatus },
       });
       if (changed.count !== 1) throw new Error("DELIVERY_STATUS_CONFLICT");
 
@@ -223,6 +237,7 @@ export async function POST(req: NextRequest) {
         to,
         note: typeof note === "string" && note ? note : null,
         compartmentNo: compartment,
+        tripNo,
       });
     });
   } catch (err) {
@@ -258,6 +273,7 @@ export async function POST(req: NextRequest) {
     requestCode,
     from: delivery.status,
     to,
+    requestStatus: nextStatus, // beda dari `to` hanya bila perjalanan ulang dibatalkan
     ...(idempotencyKey ? { idempotencyKey } : {}),
   });
 }

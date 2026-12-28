@@ -200,6 +200,52 @@ class MissionPlanningServiceTest {
         assertEquals(409, ex.getStatusCode().value());
     }
 
+    /** Mode real dengan t_manifest_request tiruan: klik ganda, kirim ulang yang disengaja, dan gateway gagal. */
+    @Test
+    void realModeReplaysSameRequestIdButAllowsDeliberateResendAndRetryAfterGatewayFailure() throws Exception {
+        JdbcTemplate db = mock(JdbcTemplate.class);
+        SimrsClientService simrs = mock(SimrsClientService.class);
+        InternalPublisher publisher = mock(InternalPublisher.class);
+        when(simrs.getPatient("MRN-1")).thenReturn(new ObjectMapper().readTree("""
+                {"patient":{"mrn":"MRN-1","active":true,"robotEligible":true,"roomCode":"ROOM-1","bedId":"BED-1","placementUpdatedAt":"2026-11-06T00:00:00Z"},
+                 "activeDeliveries":[{"requestCode":"DELIV-1","roomCode":"ROOM-1","status":"ARRIVED_AT_ROOM","verificationStatus":"APPROVED","prescriptionItemId":"item-1"}]}
+                """));
+        Map<UUID, Map<String, Object>> claims = new java.util.HashMap<>();
+        when(db.queryForList(contains("FROM t_manifest_request"), any(UUID.class))).thenAnswer(call ->
+                claims.containsKey(call.<UUID>getArgument(1)) ? List.of(claims.get(call.<UUID>getArgument(1))) : List.of());
+        when(db.update(contains("INSERT INTO t_manifest_request"), any(UUID.class), anyString(), any(UUID.class), eq("TFRB5"))).thenAnswer(call ->
+                claims.putIfAbsent(call.getArgument(1), Map.of("payload_fingerprint", call.getArgument(2), "manifest_id", call.getArgument(3))) == null ? 1 : 0);
+        when(db.update(contains("DELETE FROM t_manifest_request"), any(UUID.class), any(UUID.class))).thenAnswer(call ->
+                claims.remove(call.<UUID>getArgument(1)) == null ? 0 : 1);
+        when(db.queryForList(contains("registration_status"), eq(String.class), eq("TFRB5"))).thenReturn(List.of("VERIFIED"));
+        when(db.queryForObject(contains("FROM m_waypoint w"), eq(Integer.class), any(), any(), any())).thenReturn(1);
+        when(db.queryForList(contains("FROM m_waypoint WHERE"), eq(waypointId))).thenReturn(List.of(Map.of("name", "Bed", "x", 1.0, "y", 1.0, "yaw", 0.0)));
+        @SuppressWarnings("unchecked") ObjectProvider<SimulatedRobotService> noSimulator = mock(ObjectProvider.class);
+        @SuppressWarnings("unchecked") ObjectProvider<RealMissionService> real = mock(ObjectProvider.class);
+        when(real.getIfAvailable()).thenReturn(new RealMissionService(db, publisher, simrs, 12, 60, ""));
+        PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
+        when(tx.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+        var service = new MissionPlanningService(db, simrs, noSimulator, tx, real);
+        var items = List.of(item("MRN-1", 0, "2026-11-06T00:00:00Z", "DELIV-1"));
+        var first = new MissionPlanningService.ManifestRequest("TFRB5", items, UUID.randomUUID());
+
+        var sent = service.dispatch(first, "perawat");
+        var doubleClick = service.dispatch(first, "perawat");
+        assertEquals(sent.get("manifestId"), doubleClick.get("manifestId"));
+        assertEquals("ALREADY_ACCEPTED", doubleClick.get("activationStatus"));
+        verify(publisher, times(1)).publishCommandChecked(any());
+
+        var resend = service.dispatch(new MissionPlanningService.ManifestRequest("TFRB5", items, UUID.randomUUID()), "perawat");
+        assertNotEquals(sent.get("manifestId"), resend.get("manifestId"));
+        verify(publisher, times(2)).publishCommandChecked(any());
+
+        var retried = new MissionPlanningService.ManifestRequest("TFRB5", items, UUID.randomUUID());
+        doThrow(new ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "Robot luring")).doNothing()
+                .when(publisher).publishCommandChecked(any());
+        assertThrows(ResponseStatusException.class, () -> service.dispatch(retried, "perawat"));
+        assertEquals("ACCEPTED", service.dispatch(retried, "perawat").get("status"));
+    }
+
     private Fixture fixture() throws Exception {
         JdbcTemplate db = mock(JdbcTemplate.class);
         SimrsClientService simrs = mock(SimrsClientService.class);

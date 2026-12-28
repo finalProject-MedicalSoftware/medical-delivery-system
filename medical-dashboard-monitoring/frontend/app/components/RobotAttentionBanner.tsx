@@ -2,7 +2,7 @@
 
 /**
  * Peringatan yang butuh tindakan manusia, tampil di semua halaman untuk kedua peran:
- * henti darurat terkunci, robot tersangkut, obat belum diambil, gelang tidak cocok.
+ * henti darurat terkunci, robot tersangkut, obat belum diambil, gelang tidak cocok, pasien memanggil perawat.
  * Melepas kunci hanya OPERATOR dan tidak mengirim perintah gerak; lanjut atau pulang adalah keputusan terpisah.
  */
 import { useState, type ReactNode } from 'react';
@@ -83,8 +83,10 @@ export default function RobotAttentionBanner({ robots, role }: { robots: Row[]; 
     if (r.attention) list.push({
       key: `${id}:attention:${r.attention.at}`,
       title: r.attention.reason === 'IDENTITY_BLOCKED' ? t(`${id}: gelang pasien tidak cocok (tujuan ${r.attention.sequence})`, `${id}: wristband mismatch (stop ${r.attention.sequence})`)
+        : r.attention.reason === 'NURSE_REQUEST' ? t(`${id}: pasien memanggil perawat (tujuan ${r.attention.sequence})`, `${id}: patient is asking for a nurse (stop ${r.attention.sequence})`)
         : t(`${id}: obat belum diambil (tujuan ${r.attention.sequence})`, `${id}: medication not collected (stop ${r.attention.sequence})`),
-      text: t('Perawat perlu datang ke robot. Robot tetap menunggu sampai perawat memilih langkah berikutnya di tablet.', 'A nurse needs to go to the robot. It keeps waiting until the nurse chooses the next step on the tablet.'),
+      text: r.attention.reason === 'NURSE_REQUEST' ? t('Pasien ingin bertanya. Datangi robot; penjelasan obat ditahan sebentar lalu dilanjutkan sendiri.', 'The patient has a question. Go to the robot; the explanation pauses briefly and then continues by itself.')
+        : t('Datangi robot dan pilih langkah berikutnya di tablet. Robot menunggu di tempat, kecuali tablet diatur untuk membawa obat kembali bila tidak ada tanggapan.', 'Go to the robot and choose the next step on the tablet. It waits in place, unless the tablet is set to take the medication back when nobody responds.'),
     });
     return list;
   }).filter((a) => !dismissed.includes(a.key));

@@ -22,7 +22,7 @@ function compartmentLabel(n: number): string {
 }
 
 type ChosenPatient = Patient & { waypointId: string; waypointName: string; compartmentNo: number; requestCodes: string[];
-  approvedItems: { requestCode: string; medicineName: string }[] };
+  approvedItems: { requestCode: string; medicineName: string; resend: boolean }[] };
 type Step = 1 | 2 | 3;
 type Mode = 'NOW' | 'SCHEDULED';
 
@@ -127,7 +127,7 @@ function MissionContent() {
         if (free === undefined) return current;
         return [...current, { ...detail, waypointId: waypoint.id, waypointName: waypoint.name, compartmentNo: free,
           requestCodes: codes, approvedItems: approved.map((delivery) => ({ requestCode: delivery.requestCode,
-            medicineName: delivery.medicineName || 'Obat disetujui' })) }];
+            medicineName: delivery.medicineName || 'Obat disetujui', resend: delivery.status === 'ARRIVED_AT_ROOM' })) }];
       });
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Pasien tidak dapat dipilih.');
@@ -193,7 +193,7 @@ function MissionContent() {
       pending.current = null;
       if (mode === 'NOW') {
         const missionId = result?.missions?.[0]?.missionId;
-        setReceipt({ text: 'Pengantaran diterima untuk antrean simulasi. Status robot dan serah-terima obat tetap perlu dipantau.',
+        setReceipt({ text: 'Perintah pengantaran sudah dikirim. Pantau perjalanan robot dan serah-terima obat di Monitoring.',
           href: missionId ? `/missions/${missionId}` : '/monitoring',
           label: missionId ? 'Lihat detail misi' : 'Buka Monitoring' });
       } else {
@@ -309,6 +309,8 @@ function MissionContent() {
             setChosen((current) => current.filter((patient) => patient.mrn !== item.mrn));
           }}><Trash2 size={16} />Hapus pasien</button>
         </div>
+        {item.approvedItems.some((approved) => approved.resend) && <p className="mt-3 rounded-xl bg-warning/10 p-3 text-xs txt-main">
+          Kirim ulang: {item.approvedItems.filter((approved) => approved.resend).map((approved) => approved.medicineName).join(', ')} sudah pernah tiba di ruangan pasien ini.</p>}
         <details className="mt-3 text-xs txt-sec"><summary className="cursor-pointer">Lihat {item.requestCodes.length} obat disetujui</summary>
           <ul className="mt-2 space-y-1">{item.approvedItems.map((approved) =>
             <li key={approved.requestCode}>{approved.medicineName} · <span className="font-mono">{approved.requestCode}</span></li>)}</ul></details>

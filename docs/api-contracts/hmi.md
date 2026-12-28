@@ -275,6 +275,8 @@ Token hanya di `.env`, tidak pernah dicommit.
 - Replay/backlog event untuk HMI yang baru connect.
 - Perintah balik HMI → robot (mis. "ulangi panduan") lewat WS; fase mock
   memakai `POST /missions/{id}/cancel` saja.
+  Mode real (2026-12-28): semua tujuan aktif dalam manifest yang sama ikut batal, karena robot mengosongkan antrean lalu pulang.
+  Balasan memuat `robotNotified` (perintah diterima gateway, bukan bukti robot berhenti).
 - Logika kamera baki (tugas rekan, di luar cakupan kontrak ini).
 
 ## 10. Tambahan kontrak (aditif) — identitas, laporan, INIT
@@ -289,6 +291,7 @@ Semua perubahan **aditif**; klien lama yang mengabaikan field baru tetap jalan.
   "code": "BRIEF",
   "data": {
     "sequence": 1,
+    "missionId": "<UUID misi>",        // 2026-12-26, aditif: kunci laporan dan pemulihan tablet
     "items": [ /* tetap seperti sebelumnya */ ],
     "patient": {
       "mrnHash": "<sha256 hex 64 karakter dari MRN>",
@@ -330,9 +333,11 @@ Semua perubahan **aditif**; klien lama yang mengabaikan field baru tetap jalan.
   `jadwal:` dan berumur `SCHEDULE_TOKEN_TTL_SECONDS` (default 259200 = 3 hari).
   Halaman hanya menampilkan inisial, alergi, dan jadwal (tanpa nama/MRN).
 
-### 10.2 `HMI_REPORT` (HMI → gateway, baru)
+### 10.2 `HMI_REPORT` (HMI → gateway)
 
-Dikirim sekali setelah `PRESENT_DONE`. **Tidak** diteruskan ke robot.
+> Diperluas 2026-12-26, lihat "Tambahan 2026-12-26" di akhir dokumen: dikirim tiap ada perubahan dengan `revision` naik, bukan sekali.
+
+**Tidak** diteruskan ke robot.
 
 ```jsonc
 { "code": "HMI_REPORT", "data": {
@@ -347,9 +352,8 @@ Dikirim sekali setelah `PRESENT_DONE`. **Tidak** diteruskan ke robot.
   membuang field lain, menambah `robot_id`, `timestamp`, `source:"HMI"`, lalu
   `produce(TOPIC_ROBOT_EVENTS)` + broadcast UI, dan membalas `HMI_REPORT_ACK`.
 - Laporan tidak valid → `ERROR {error:"INVALID_REPORT"}`.
-- Jalur WS lokal robot (port 8765): bridge robot **wajib** me-relay
-  `HMI_REPORT` ke gateway sebagai uplink biasa (gateway sudah menerima kode
-  apa pun dari sesi ROBOT). Ini celah tim robot yang belum dikerjakan.
+- Jalur WS lokal robot (port 8765) dan USB: tablet menyimpan laporan sampai tersambung ke gateway. Bridge robot
+  **tidak perlu** me-relay `HMI_REPORT` (berubah 2026-12-26); laporan dari sesi ROBOT tidak disimpan ke backend.
 
 ### 10.3 `INIT` — rincian pemeriksaan
 
@@ -472,7 +476,7 @@ saat suara perawat terdengar (deteksi level suara, bukan pengenalan ucapan), pap
 ### Tambahan 2026-12-25: permintaan bantuan, lewati pasien, kunci henti darurat
 - `HMI_ATTENTION {robot_id, sequence, reason:"PICKUP_TIMEOUT"|"IDENTITY_BLOCKED", active}`: tablet terpasang → gateway → semua UI + backend
   (catatan peristiwa misi). `sequence` = urutan manifest (`BRIEF.sequence`), bukan nomor goal robot. Tidak dikirim ke robot dan tidak mengubah status misi/SIMRS.
-  Kirim `active:true` saat obat belum diambil 120 dtk atau gelang dua kali tidak cocok, `active:false` saat selesai; diulang saat sambungan pulih.
+  Kirim `active:true` saat obat belum diambil 120 dtk atau gelang tiga kali tidak cocok (sampai 25/12: dua kali), `active:false` saat selesai; diulang saat sambungan pulih.
 - "Obat tidak diserahkan, robot lanjut" (perawat): `PICKUP_CONFIRM {collected:false, method:"NURSE_SKIP"}`. Mode putar: lepas goal ganjil
   (`ROTATE_ADVANCE`), tunggu `GOAL_COMPLETE` goal genap, baru lepas goal genap. Backend mengirim `NOT_COLLECTED` ke SIMRS.
 - Lewati scan, konfirmasi serah manual, dan lewati pasien selalu meminta PIN walau PIN Mode Perawat dimatikan.
@@ -480,3 +484,53 @@ saat suara perawat terdengar (deteksi level suara, bukan pengenalan ucapan), pap
   (maks 30 menit): penjelasan diulang dengan scan gelang, atau kembali ke layar ambil obat. Lewat 30 menit, atau bila pasien sedang dilewati,
   tablet menampilkan "Menunggu perawat" dan robot baru dilepas setelah perawat menekan "Obat tidak diserahkan, robot lanjut" lagi.
   `GOAL_COMPLETE`/`BRIEF` selama layar merah tetap dicatat. `ACK INTERRUPT_CONFIRM RETURNING_HOME` mengakhiri pelayanan di bed itu.
+
+### Tambahan 2026-12-26: laporan interaksi tersimpan, pemulihan tablet, panggil perawat, suara lewat gateway
+
+Semua aditif. Tablet, gateway, atau backend versi lama tetap jalan, hanya tanpa fitur barunya. Urutan pasang: backend, gateway, web, lalu tablet.
+
+**`HMI_REPORT`: field baru.** `missionId` (UUID dari `BRIEF`, boleh null), `revision` (naik tiap perubahan), `final`,
+`outcome`, `pickupMethod`, `finishedAt`. Hanya sesi tablet terpasang (`DEVICE_SESSION_REQUIRED` untuk token bersama).
+
+| `outcome` | Arti |
+|---|---|
+| `IN_PROGRESS` | pelayanan berjalan, atau terputus sebelum laporan akhir terkirim |
+| `IDENTITY_BLOCKED` | gelang tiga kali tidak cocok, menunggu perawat |
+| `HANDED_OVER` | dikonfirmasi di tablet. Bukan bukti fisik obat diterima |
+| `NOT_COLLECTED` | obat tidak diserahkan |
+| `ABORTED` | berakhir tanpa konfirmasi di tablet (dilepas dari web, dipulangkan, misi diganti) |
+
+`pickupMethod`: `NURSE_MANUAL`, `WRISTBAND_RESCAN`, `NURSE_SKIP`, `AUTO_NO_RESPONSE`. Laporan tidak mengubah status misi atau SIMRS.
+
+- Gateway menunggu backend (`POST /internal/robot-events`, tabel `h_hmi_report`, satu baris per misi, revisi lama diabaikan), lalu membalas
+  `HMI_REPORT_ACK {robot_id, sequence, missionId, revision, stored, reason}`. `stored:false` = penolakan tetap
+  (`NO_MISSION_ID`, `INVALID_REPORT`, `MISSION_NOT_FOUND`, `ROBOT_MISMATCH`), tidak diulang.
+  Backend tidak terjangkau → `ERROR REPORT_NOT_STORED`; tablet menyimpan laporan (maks 60 buah, 7 hari) dan mengirim ulang tiap 60 dtk.
+- Baca: `GET /api/v1/hmi-reports?limit=` (maks 1000, perlu login). Web: Log Aktivitas > Interaksi Pasien, dengan unduhan CSV.
+
+**`HMI_RESUME` (gateway → tablet terpasang, sesudah `ACK_SOFT`).** Memulihkan tablet yang menyala ulang saat robot masih bertugas:
+`{robot_id, missionId, sequence, rotateSequence, phase:"ARRIVED"|"ROTATING"|"WAITING_PICKUP"|"UNKNOWN", held, skipped, brief}` atau `{robot_id, phase:"MOVING", sequence}`, diikuti `ROUTE`.
+
+- `held:true` (fase tidak pasti, pasien dilewati, atau lebih dari 30 menit) → `brief:null`; tablet menampilkan "Menunggu perawat" dan robot hanya dilepas perawat.
+- Penjelasan yang terpotong diulang dengan scan gelang. Fase di tablet hanya boleh maju.
+- Catatan hanya di memori gateway: gateway yang dimulai ulang tidak bisa memulihkan tablet.
+
+**`HMI_ATTENTION.reason` bertambah `NURSE_REQUEST`**: pasien melambaikan tangan atau perawat menekan "Minta bantuan perawat lewat web".
+Penjelasan ditahan maksimal 2 menit. Tidak hilang saat robot hanya berputar di bed yang sama.
+
+**Pilihan tablet, bawaan mati** (Pengaturan > Keamanan > Di samping pasien). Keduanya membuat robot berangkat tanpa ditekan perawat:
+- Konfirmasi ambil dengan gelang: `PICKUP_CONFIRM {method:"WRISTBAND_RESCAN"}`, aktif 15 dtk setelah layar ambil obat. Gelang = bukti identitas, bukan bukti obat diterima.
+- Bawa obat kembali bila tidak ada tanggapan: 5 menit setelah `IDENTITY_BLOCKED` atau `PICKUP_TIMEOUT`, lewat jalur `collected:false` dengan `method:"AUTO_NO_RESPONSE"`.
+  Hitungan diulang bila ada panggilan, Mode Perawat dibuka, atau sambungan putus.
+
+`method:"SKIP_ADVANCE"` pada goal ganjil = lepas goal tiba untuk pasien yang dilewati (dulu `ROTATE_ADVANCE`). Robot dan backend tidak membedakannya.
+
+**Panggilan suara lewat gateway (bawaan mati).** Butuh `NEVO_VOICE_ENABLED=true`, `NEVO_VOICE_GATEWAY_ENABLED=true`, dan `ROBOT_MODE=real`.
+Tanpa sakelar kedua, robot fisik tetap ditolak dengan `VOICE_SAFETY_APPROVAL_PENDING`. Ini mengganti kalimat "Sinyal tetap lewat gateway" pada tambahan 2026-12-06:
+
+- Web tetap memakai `/api/v1/voice/web/*` (hanya `PERAWAT`). Backend memegang izin, urutan sinyal, batas waktu, dan log; gateway hanya mengantar.
+- Backend → gateway: `POST /internal/publish` `{type:"HMI_CALL", data:{robot_id, code, call_id, ...}}`, `code` = `CALL_PROBE` (hanya memeriksa), `CALL_REQUEST`, `CALL_SIGNAL`, `CALL_END`.
+  409 `TABLET_OFFLINE` atau `ROBOT_NOT_AT_BED`: panggilan baru hanya saat gateway mencatat robot berhenti di bed.
+- Tablet → gateway → backend: `CALL_ACCEPT`, `CALL_DECLINE`, `CALL_SIGNAL`, `CALL_END`, hanya sesi tablet terpasang. Tablet pertama yang mengangkat memiliki panggilan itu.
+- `CALL_*` tidak ke robot, dashboard, atau Kafka karena SDP memuat alamat jaringan. Tablet tidak bisa memulai panggilan ke web; gunakan `NURSE_REQUEST`.
+- Media WebRTC langsung antara web dan tablet. Beda jaringan (Wi-Fi kampus dan hotspot) kemungkinan perlu STUN/TURN: `NEXT_PUBLIC_VOICE_STUN_URLS` di web dan server ICE di Pengaturan tablet. Belum diuji.

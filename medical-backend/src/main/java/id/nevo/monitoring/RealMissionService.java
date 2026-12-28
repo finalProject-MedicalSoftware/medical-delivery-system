@@ -97,8 +97,24 @@ public class RealMissionService {
         if (busy != null && busy > 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Robot masih menjalankan misi sebelumnya");
     }
 
+    /** Permintaan obat yang sedang dibawa robot mana pun tidak boleh dikirim lagi sebelum perjalanannya selesai. */
+    void requireNotOnTheWay(List<Stop> stops) {
+        for (Stop s : stops) for (String code : s.allRequestCodes()) {
+            Integer running = db.queryForObject("SELECT count(*) FROM t_mission_delivery_request r JOIN t_mission m ON m.id=r.mission_id " +
+                    "WHERE r.request_code=? AND m.status IN " + ACTIVE, Integer.class, code);
+            if (running != null && running > 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Obat ini sedang diantar robot. Tunggu sampai tiba atau batalkan misinya.");
+        }
+    }
+
+    record Prepared(List<UUID> ids, List<Map<String, Object>> missions, List<Map<String, Object>> trayTasks) { }
+
     /** Buat misi tiap tujuan lalu kirim SATU perintah OP ke robot lewat gateway. */
     public Map<String, Object> dispatchManifest(String robotId, List<Stop> stops, String userName, UUID manifestId) {
+        return sendManifest(robotId, prepareManifest(robotId, stops, userName, manifestId), userName, manifestId);
+    }
+
+    /** Hanya menulis database; aman dijalankan di dalam transaksi. */
+    Prepared prepareManifest(String robotId, List<Stop> stops, String userName, UUID manifestId) {
         List<Map<String, Object>> missions = new ArrayList<>();
         List<Map<String, Object>> trayTasks = new ArrayList<>();
         List<UUID> ids = new ArrayList<>();
@@ -112,9 +128,9 @@ public class RealMissionService {
                             "VALUES (?, ?, ?, ?, ?, 'SUBMITTED', ?, false, ?, ?, ?, ?, ?, ?, now(), now())",
                     missionId, robotId, s.waypointId(), s.roomCode(), userName, s.requestCode(), manifestId, i + 1, s.patientMrn(), s.bedId(),
                     s.placementUpdatedAt() == null ? null : java.sql.Timestamp.from(s.placementUpdatedAt()), s.source());
-            event(missionId, "SUBMITTED", "OPERATOR", "Manifest diserahkan ke backend oleh " + userName);
+            event(missionId, "SUBMITTED", "OPERATOR", "Diajukan oleh " + userName);
             db.update("UPDATE t_mission SET status='BACKEND_ACCEPTED', updated_at=now() WHERE id=?", missionId);
-            event(missionId, "BACKEND_ACCEPTED", "BACKEND", "Manifest divalidasi; menunggu robot fisik " + robotId);
+            event(missionId, "BACKEND_ACCEPTED", "BACKEND", "Data pasien dan tujuan sudah diperiksa");
             if (s.patientMrn() != null) {
                 for (String code : s.allRequestCodes()) {
                     db.update("INSERT INTO t_mission_delivery_request(mission_id,request_code,patient_mrn) VALUES (?,?,?) ON CONFLICT DO NOTHING",
@@ -146,9 +162,13 @@ public class RealMissionService {
             m.put("simulated", false);
             missions.add(m);
         }
+        return new Prepared(ids, missions, trayTasks);
+    }
 
+    Map<String, Object> sendManifest(String robotId, Prepared prepared, String userName, UUID manifestId) {
+        List<UUID> ids = prepared.ids();
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("trayTasks", trayTasks);
+        params.put("trayTasks", prepared.trayTasks());
         Map<String, Object> home = parseHomeBase(homeBase);
         if (home != null) params.put("homeBase", home);
         try {
@@ -158,12 +178,12 @@ public class RealMissionService {
         } catch (ResponseStatusException e) {
             for (UUID id : ids) {
                 db.update("UPDATE t_mission SET status='FAILED', updated_at=now() WHERE id=?", id);
-                event(id, "FAILED", "GATEWAY", "Perintah OP tidak sampai ke robot: " + e.getReason());
+                event(id, "FAILED", "GATEWAY", "Perintah tidak sampai ke robot: " + e.getReason());
             }
             throw e;
         }
-        for (UUID id : ids) event(id, "BACKEND_ACCEPTED", "GATEWAY", "Perintah OP dikirim ke robot " + robotId + " (menunggu ACK)");
-        return Map.of("manifestId", manifestId, "status", "ACCEPTED", "missions", missions);
+        for (UUID id : ids) event(id, "BACKEND_ACCEPTED", "GATEWAY", "Perintah dikirim ke robot " + robotId);
+        return Map.of("manifestId", manifestId, "status", "ACCEPTED", "missions", prepared.missions());
     }
 
     /** Uplink robot (diteruskan gateway). Idempotent: hanya transisi dari status yang sesuai yang diproses. */
@@ -212,7 +232,8 @@ public class RealMissionService {
     private void attention(String robotId, int sequence, String reason) {
         String message = switch (reason) {
             case "PICKUP_TIMEOUT" -> "Perlu tindak lanjut: obat belum diambil sampai batas waktu; robot tetap menunggu perawat";
-            case "IDENTITY_BLOCKED" -> "Perlu tindak lanjut: gelang pasien tidak cocok; robot tetap menunggu perawat";
+            case "IDENTITY_BLOCKED" -> "Perlu tindak lanjut: gelang pasien tidak cocok; perawat diminta datang ke robot";
+            case "NURSE_REQUEST" -> "Pasien memanggil perawat dari tablet robot";
             default -> null;
         };
         if (message == null) return;
@@ -235,17 +256,32 @@ public class RealMissionService {
         }
     }
 
-    /** Perawat membatalkan satu misi aktif (mode real). Mengembalikan robot_id; null bila misi tidak ada/tidak aktif. */
+    /**
+     * Perawat membatalkan misi aktif (mode real). Mengembalikan robot_id; null bila misi tidak ada/tidak aktif.
+     * Robot mengosongkan seluruh antrean saat INTERRUPT_CONFIRM, jadi tujuan lain dalam manifest yang sama ikut dibatalkan;
+     * bila tidak, sisanya menggantung EXECUTING dan mengunci robot sampai batas waktu.
+     */
     public String cancelMission(UUID missionId, String userName) {
         List<Map<String, Object>> rows = db.queryForList(
-                "SELECT id, robot_id, request_code, room_code FROM t_mission WHERE id=? AND status IN " + ACTIVE, missionId);
+                "SELECT id, robot_id, request_code, room_code, manifest_id FROM t_mission WHERE id=? AND status IN " + ACTIVE, missionId);
         if (rows.isEmpty()) return null;
         Map<String, Object> m = rows.get(0);
-        if (db.update("UPDATE t_mission SET status='CANCELLED', updated_at=now() WHERE id=? AND status IN " + ACTIVE, missionId) == 0) return null;
-        event(missionId, "CANCELLED", "OPERATOR", "Misi dibatalkan oleh " + userName);
-        broadcast(m, "CANCELLED", "Misi dibatalkan oleh perawat");
-        postSimrs(missionId, (String) m.get("request_code"), "CANCELLED", "Misi pengantaran dibatalkan oleh " + userName, null);
+        if (!cancelOne(m, userName)) return null;
+        if (m.get("manifest_id") != null) {
+            for (Map<String, Object> sibling : db.queryForList(
+                    "SELECT id, robot_id, request_code, room_code FROM t_mission WHERE manifest_id=? AND status IN " + ACTIVE +
+                            " ORDER BY manifest_sequence", m.get("manifest_id"))) cancelOne(sibling, userName);
+        }
         return (String) m.get("robot_id");
+    }
+
+    private boolean cancelOne(Map<String, Object> m, String userName) {
+        UUID id = (UUID) m.get("id");
+        if (db.update("UPDATE t_mission SET status='CANCELLED', updated_at=now() WHERE id=? AND status IN " + ACTIVE, id) == 0) return false;
+        event(id, "CANCELLED", "OPERATOR", "Misi dibatalkan oleh " + userName);
+        broadcast(m, "CANCELLED", "Misi dibatalkan oleh perawat");
+        postSimrs(id, (String) m.get("request_code"), "CANCELLED", "Misi pengantaran dibatalkan oleh " + userName, null);
+        return true;
     }
 
     private void started(String robotId) {
@@ -323,6 +359,7 @@ public class RealMissionService {
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("robot_id", robotId);
             data.put("sequence", sequence);
+            data.put("missionId", missionId.toString()); // kunci laporan dan pemulihan tablet; sequence berulang antar misi
             data.put("items", items);
             if (turnAtDestination) data.put("rotateSequence", sequence * 2);
             if (hmi != null && hmi.path("patient").isObject()) data.put("patient", JSON.convertValue(hmi.path("patient"), Map.class));
@@ -389,11 +426,21 @@ public class RealMissionService {
                 "simulated", false, "requestCode", rc, "wardCode", ward));
     }
 
+    /** Satu kompartemen boleh berisi beberapa permintaan obat; semuanya harus tercatat di SIMRS, bukan hanya yang pertama. */
     private void postSimrs(UUID missionId, String requestCode, String toStatus, String note, Integer compartmentNo) {
-        if (requestCode == null || requestCode.isBlank() || !simrs.isWriteLive()) return;
+        if (!simrs.isWriteLive()) return;
+        List<String> others = db.queryForList("SELECT request_code FROM t_mission_delivery_request WHERE mission_id=? ORDER BY request_code",
+                String.class, missionId);
+        String key = "m:" + missionId.toString().replace("-", "") + ":" + toStatus;
+        postOne(requestCode, toStatus, note, compartmentNo, key);
+        int n = 1;
+        for (String code : others) if (!code.equals(requestCode)) postOne(code, toStatus, note, compartmentNo, key + ":" + ++n);
+    }
+
+    private void postOne(String requestCode, String toStatus, String note, Integer compartmentNo, String key) {
+        if (requestCode == null || requestCode.isBlank()) return;
         simrsWriter.submit(() -> {
             try {
-                String key = "m:" + missionId.toString().replace("-", "") + ":" + toStatus;
                 Map<String, Object> r = simrs.postDeliveryStatus(requestCode, toStatus, note, compartmentNo, key);
                 log.info("POST delivery-status {} requestCode={} -> {}", toStatus, requestCode, r.get("httpStatus"));
             } catch (Exception ex) {

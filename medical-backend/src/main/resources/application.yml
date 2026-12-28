@@ -25,8 +25,10 @@ nevo:
       environment-id: ${NEVO_SIMULATOR_IDENTITY_ENVIRONMENT_ID:}
   voice:
     enabled: ${NEVO_VOICE_ENABLED:false}
-    # Synthetic stops only. Real calls remain unavailable pending controller provenance.
+    # Synthetic stops only.
     synthetic-enabled: ${NEVO_VOICE_SYNTHETIC_ENABLED:false}
+    # Robot fisik (ROBOT_MODE=real) + tablet hasil pairing kode, lewat gateway. Butuh persetujuan pemilik; bawaan mati.
+    gateway-enabled: ${NEVO_VOICE_GATEWAY_ENABLED:false}
   hmi:
     integration-enabled: ${NEVO_HMI_INTEGRATION_ENABLED:false}
     clinical-enabled: ${NEVO_HMI_CLINICAL_ENABLED:false}

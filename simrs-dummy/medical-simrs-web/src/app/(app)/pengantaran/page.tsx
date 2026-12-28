@@ -48,6 +48,7 @@ export default async function PengantaranPage({
           },
         },
         requestedBy: { select: { fullName: true } },
+        _count: { select: { events: { where: { statusAfter: "IN_TRANSIT" } } } },
       },
     }),
     prisma.deliveryRequest.count({
@@ -123,6 +124,7 @@ export default async function PengantaranPage({
                   <td className="px-4 py-3 text-slate-600">{d.requestedBy.fullName}</td>
                   <td className="px-4 py-3 text-center">
                     <StatusBadge status={d.status} />
+                    {d._count.events > 1 && <p className="mt-1 text-xs text-slate-500">Dikirim {d._count.events} kali</p>}
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-500">
                     {new Date(d.requestedAt).toLocaleString("id-ID")}

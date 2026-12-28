@@ -32,6 +32,16 @@ const voiceErrorEnglish = new Map<string, string>([
   ["Perangkat speaker tidak dapat dipilih.","Could not select the speaker."],
 ]);
 
+const voiceReason: Record<string, [string, string]> = {
+  TABLET_OFFLINE: ['tablet robot tidak tersambung', 'the robot tablet is not connected'],
+  ROBOT_NOT_AT_BED: ['robot belum berhenti di samping pasien', 'the robot is not at a bedside'],
+  STOP_NOT_VERIFIABLE: ['belum ada misi yang tiba', 'no mission has arrived yet'],
+  ROBOT_BUSY: ['robot sedang dalam panggilan lain', 'the robot is in another call'],
+  VOICE_SAFETY_APPROVAL_PENDING: ['panggilan ke robot fisik belum diaktifkan', 'calls to the physical robot are not enabled'],
+  GATEWAY_UNAVAILABLE: ['gateway tidak menjawab', 'the gateway is not responding'],
+  GATEWAY_NOT_CONFIGURED: ['gateway belum dikonfigurasi', 'the gateway is not configured'],
+};
+
 export default function VoiceCallPanel({ compact = false }: { compact?: boolean }) {
   const [showManual, setShowManual] = useState(false);
   const { language } = useLanguage();
@@ -39,6 +49,10 @@ export default function VoiceCallPanel({ compact = false }: { compact?: boolean 
   const errorText = (message: string) => language === 'id' ? message :
     voiceErrorEnglish.get(message) ?? message.replace(/^Panggilan belum tersedia: /, 'Call unavailable: ');
   const t = (id: string, en: string) => language === 'id' ? id : en;
+  const reasonText = (reason: string) => {
+    const known = voiceReason[reason];
+    return known ? known[language === 'id' ? 0 : 1] : reason;
+  };
   const { user, robots, request } = useApp();
   const [robotId, setRobotId] = useState('');
   const [availability, setAvailability] = useState<Availability | null>(null);
@@ -139,7 +153,7 @@ export default function VoiceCallPanel({ compact = false }: { compact?: boolean 
       return false;
     }
     if (!eligible.available) {
-      setError(`Panggilan belum tersedia: ${eligible.reason}`);
+      setError(`Panggilan belum tersedia: ${reasonText(eligible.reason)}`);
       return false;
     }
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -325,8 +339,9 @@ export default function VoiceCallPanel({ compact = false }: { compact?: boolean 
       </div>
     </div>
     {!callId && <p className="text-xs txt-sec">{availability?.available
-      ? t('Siap untuk uji panggilan pada stop simulasi yang valid.', 'Ready for a test call at a valid simulated stop.')
-      : `${t('Belum tersedia', 'Unavailable')}: ${availability?.reason || t('memeriksa robot dan HMI', 'checking robot and HMI')}`}</p>}
+      ? availability.simulatedOnly ? t('Siap untuk uji panggilan pada stop simulasi yang valid.', 'Ready for a test call at a valid simulated stop.')
+        : t('Robot berada di samping pasien. Tablet mengangkat otomatis.', 'The robot is at the bedside. The tablet answers automatically.')
+      : `${t('Belum tersedia', 'Unavailable')}: ${availability ? reasonText(availability.reason) : t('memeriksa robot dan HMI', 'checking robot and HMI')}`}</p>}
     {callId && <div className="flex flex-wrap items-center gap-3 text-sm">
       <span role="status">Status: {state} · {Math.floor(seconds / 60).toString().padStart(2, '0')}:{(seconds % 60).toString().padStart(2, '0')}</span>
       <button type="button" className="btn-secondary text-xs flex gap-1 items-center" onClick={() => {

@@ -41,8 +41,8 @@ describe("lib/delivery-status", () => {
   it("HANDOVER_CONFIRMED hanya bisa dicapai dari ARRIVED_AT_ROOM", () => {
     for (const [from, targets] of Object.entries(DELIVERY_TRANSITIONS)) {
       if (from === "ARRIVED_AT_ROOM") {
-        // dari tiba: serah terima (manusia, QR) atau obat tidak diambil (timeout robot)
-        expect(targets).toEqual(["HANDOVER_CONFIRMED", "NOT_COLLECTED"]);
+        // dari tiba: serah terima (manusia, QR), obat tidak diambil (timeout robot), atau kirim ulang
+        expect(targets).toEqual(["HANDOVER_CONFIRMED", "NOT_COLLECTED", "PENDING_INTEGRATION"]);
       } else {
         expect(targets).not.toContain("HANDOVER_CONFIRMED");
       }

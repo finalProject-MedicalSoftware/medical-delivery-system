@@ -12,6 +12,7 @@ const { normalizeHmiReport } = require('../core/hmi-report');
 const path = require('path');
 const { DeviceRegistry, safeEqual } = require('../core/devices');
 const { EstopLatch } = require('../core/estop-latch');
+const { BedsideTracker } = require('../core/bedside');
 
 // Registry pairing tablet (kontrak robot-ws-tifa.md §3a). Dibuat saat pertama dipakai agar
 // impor modul (self-check) tidak menyentuh berkas.
@@ -31,6 +32,8 @@ function latch() {
 }
 // Permintaan bantuan tablet yang masih terbuka (HMI_ATTENTION): dikirim ulang ke UI yang baru tersambung.
 const openAttention = new Map(); // robotId -> frame
+// Pelayanan di samping pasien yang sedang berjalan: dikirim ulang hanya ke tablet terpasang yang baru tersambung.
+const bedside = new BedsideTracker();
 const tokenPrefix = (t) => `${String(t).slice(0, 4)}…`; // aturan 7: token di log hanya prefix 4 karakter
 
 const teleopCfg = () => ({ maxLinear: config.TELEOP_MAX_LINEAR, maxAngular: config.TELEOP_MAX_ANGULAR });
@@ -140,6 +143,8 @@ async function handleSI(socket, data) {
     }
     logger.info(`[Router] UI terdaftar (SI, ${auth}): ${uiId}`);
     send(socket, { code: 'ACK_SOFT', data: { ui_id: uiId, auth, timestamp: new Date().toISOString() } });
+    // Sebelum presence: bila henti darurat terkunci, layar merah mencatat pelayanan ini untuk dipulihkan nanti.
+    if (auth === 'device') for (const frame of bedside.frames()) send(socket, frame);
     // UI yang baru tersambung (dashboard restart, tablet baru buka) langsung tahu robot mana yang tersambung.
     for (const robotId of sessionManager.listRobots()) {
       const rs = sessionManager.get(sessionManager.getRobot(robotId));
@@ -246,11 +251,12 @@ async function handleUplink(socket, msg) {
       gatewayReceiveSequence, freshness: 'FRESH',
       device_authenticated: false }
   };
+  const sameBed = bedside.uplink(robotId, msg.code, msg.data); // sebelum await: BRIEF/ROUTE backend menyusul setelah ini
   await kafkaProducer.produce(TOPICS.SIMRS_ROBOT_EVENTS, enriched, robotId);
   if (sessionManager.getRobot(robotId) !== socket) return;
   broadcastToUis(enriched, robotId);
   backendEvents.forward(enriched);
-  if (msg.code === 'GOAL_COMPLETE') clearAttention(robotId); // robot sudah pindah tujuan/berputar: permintaan lama tidak berlaku
+  if (msg.code === 'GOAL_COMPLETE') clearAttention(robotId, sameBed); // robot sudah pindah tujuan/berputar: permintaan lama tidak berlaku
 }
 
 /** Relay uplink robot ke sesi UI: sesi SI-UI menerima SEMUA (by identity),
@@ -273,6 +279,7 @@ function broadcastToUis(frame, robotId) {
 function deliverHmiBrief(data) {
   if (!data || typeof data !== 'object' || typeof data.robot_id !== 'string' || !data.robot_id
       || !Array.isArray(data.items) || data.items.length === 0) return { ok: false, reason: 'INVALID_BRIEF' };
+  bedside.brief(data.robot_id, data);
   const frame = { code: 'BRIEF', data };
   let sent = 0;
   for (const [sock, s] of sessionManager.sessions) {
@@ -295,6 +302,7 @@ function deliverHmiRoute(data) {
     if (!s || !Number.isInteger(s.sequence) || s.sequence < 1 || typeof s.room !== 'string' || !s.room.trim()) return { ok: false, reason: 'INVALID_ROUTE' };
     stops.push({ sequence: s.sequence, room: s.room.trim().slice(0, 40) });
   }
+  bedside.route(data.robot_id, stops);
   const frame = { code: 'ROUTE', data: { robot_id: data.robot_id, stops } };
   let sent = 0;
   for (const [sock, s] of sessionManager.sessions) {
@@ -304,12 +312,63 @@ function deliverHmiRoute(data) {
   return { ok: true, sent };
 }
 
+const CALL_TO_TABLET = new Set(['CALL_PROBE', 'CALL_REQUEST', 'CALL_SIGNAL', 'CALL_END']);
+const CALL_FROM_TABLET = new Set(['CALL_ACCEPT', 'CALL_DECLINE', 'CALL_SIGNAL', 'CALL_END']);
+const callSockets = new Map(); // call_id -> tablet yang mengangkat
+
+/**
+ * Panggilan suara perawat (envelope HMI_CALL) ke tablet terpasang. Kotak surat dan izin panggilan tetap di backend;
+ * gateway hanya mengantar. Isinya SDP (alamat jaringan), jadi tidak disiarkan ke dashboard, Kafka, atau robot.
+ * CALL_PROBE hanya memeriksa. Panggilan baru hanya boleh saat robot berhenti di bed.
+ */
+function deliverHmiCall(input) {
+  if (!input || typeof input !== 'object' || typeof input.robot_id !== 'string' || !input.robot_id || !CALL_TO_TABLET.has(input.code)
+      || (input.code !== 'CALL_PROBE' && (typeof input.call_id !== 'string' || !input.call_id))) return { ok: false, status: 400, reason: 'INVALID_CALL' };
+  const { code, ...data } = input;
+  const opening = code === 'CALL_PROBE' || code === 'CALL_REQUEST';
+  const owner = callSockets.get(data.call_id);
+  const tablets = owner ? [owner] : [...sessionManager.sessions]
+    .filter(([, s]) => s.identity && s.identity.type === 'UI' && s.identity.auth === 'device').map(([sock]) => sock);
+  if (code === 'CALL_END') callSockets.delete(data.call_id);
+  if (opening && tablets.length === 0) return { ok: false, status: 409, reason: 'TABLET_OFFLINE' };
+  if (opening && !bedside.atBed(data.robot_id)) return { ok: false, status: 409, reason: 'ROBOT_NOT_AT_BED' };
+  if (code === 'CALL_PROBE') return { ok: true, sent: 0 };
+  let sent = 0;
+  for (const sock of tablets) if (send(sock, { code, data })) sent += 1;
+  if (opening && sent === 0) return { ok: false, status: 409, reason: 'TABLET_OFFLINE' };
+  return { ok: true, sent };
+}
+
+/** CALL_* dari tablet terpasang ke backend, berurutan per sambungan. Tidak ke robot, dashboard, atau Kafka. */
+function handleHmiCall(socket, session, msg) {
+  if (session.identity.auth !== 'device') return send(socket, { code: 'ERROR', data: { error: 'DEVICE_SESSION_REQUIRED' } });
+  const target = resolveTarget(msg);
+  const callId = msg.data && msg.data.call_id;
+  if (!target || typeof callId !== 'string' || !callId || callId.length > 64) return send(socket, { code: 'ERROR', data: { error: 'INVALID_CALL' } });
+  const { reason, kind, payload } = msg.data;
+  const frame = { code: msg.code, data: { robot_id: target, call_id: callId, reason, kind, payload } };
+  // Tanpa kabar ini tablet menunggu di layar "Menyambungkan" padahal panggilannya sudah tidak ada.
+  const gone = () => send(socket, { code: 'CALL_END', data: { robot_id: target, call_id: callId, reason: 'CALL_UNAVAILABLE' } });
+  const step = async () => {
+    const owner = callSockets.get(callId);
+    if (owner && owner !== socket) { if (msg.code === 'CALL_ACCEPT') gone(); return; }
+    const ok = await backendEvents.call(frame);
+    if (ok && msg.code === 'CALL_ACCEPT') callSockets.set(callId, socket);
+    if (msg.code === 'CALL_END' || msg.code === 'CALL_DECLINE') callSockets.delete(callId);
+    if (!ok && (msg.code === 'CALL_ACCEPT' || kind === 'answer')) gone();
+  };
+  session.callQueue = (session.callQueue || Promise.resolve()).then(step)
+    .catch((err) => logger.warn('[Router] panggilan suara gagal diteruskan:', err.message));
+  return session.callQueue;
+}
+
 /**
  * Umumkan robot OFFLINE saat socket SI ROBOT terputus. Ini mengisi kontrak
  * join/leave roster agar BFF tidak mempertahankan status READY yang stale.
  * Event ini hanya menyatakan koneksi gateway putus; bukan bukti robot berhenti.
  */
 function handleDisconnect(socket) {
+  for (const [id, sock] of callSockets) if (sock === socket) callSockets.delete(id);
   const session = sessionManager.get(socket);
   if (!session || !session.identity || session.identity.type !== 'ROBOT') return;
   const robotId = session.identity.id;
@@ -346,6 +405,7 @@ function presenceFrame(robotId, online, session) {
 
 /** Denyut kehadiran semua robot yang tersambung (dipanggil berkala server.js). */
 function broadcastPresence() {
+  bedside.sweep();
   for (const robotId of sessionManager.listRobots()) {
     const rs = sessionManager.get(sessionManager.getRobot(robotId));
     if (rs) broadcastToUis(presenceFrame(robotId, true, rs), robotId);
@@ -400,11 +460,12 @@ function emergencyFrames(robotId, data) {
 }
 
 /**
- * HMI_REPORT dari tablet (sesi SI UI): laporan interaksi satu tujuan untuk
- * dashboard. Tidak dikirim ke robot. Divalidasi (whitelist), diperkaya
- * robot_id + timestamp, lalu ke Kafka + semua UI, dan dibalas ack.
+ * HMI_REPORT dari tablet terpasang: laporan interaksi satu tujuan. Tidak dikirim ke robot.
+ * Divalidasi (whitelist), disimpan backend, lalu ke Kafka + semua UI, dan baru setelah itu dibalas ack.
+ * Backend belum terjangkau -> ERROR REPORT_NOT_STORED: tablet menyimpan laporannya dan mengirim ulang.
  */
-async function handleHmiReport(socket, msg) {
+async function handleHmiReport(socket, session, msg) {
+  if (session.identity.auth !== 'device') return send(socket, { code: 'ERROR', data: { error: 'DEVICE_SESSION_REQUIRED' } });
   const target = resolveTarget(msg);
   if (!target) return send(socket, { code: 'ERROR', data: { error: 'ROBOT_ID_REQUIRED' } });
   const norm = normalizeHmiReport(msg.data);
@@ -414,9 +475,17 @@ async function handleHmiReport(socket, msg) {
     message_id: msg.message_id || generateMessageId(),
     data: { ...norm.report, robot_id: target, timestamp: new Date().toISOString(), source: 'HMI' }
   };
+  const { missionId, revision, outcome } = norm.report;
+  if (outcome === 'NOT_COLLECTED' && missionId) bedside.skipped(target, missionId);
+  let result = { stored: false, reason: 'NO_MISSION_ID' };
+  if (missionId) {
+    result = await backendEvents.store(frame);
+    if (!result) return send(socket, { code: 'ERROR', data: { error: 'REPORT_NOT_STORED', robot_id: target, missionId, revision } });
+  }
   await kafkaProducer.produce(TOPICS.SIMRS_ROBOT_EVENTS, frame, target);
   broadcastToUis(frame, target);
-  send(socket, { code: 'HMI_REPORT_ACK', data: { robot_id: target, sequence: norm.report.sequence, message_id: frame.message_id } });
+  send(socket, { code: 'HMI_REPORT_ACK', data: { robot_id: target, sequence: norm.report.sequence, missionId, revision,
+    stored: result.stored === true, reason: result.reason || null, message_id: frame.message_id } });
 }
 
 /** Siaran henti darurat ke UI; `latched` = gateway menolak perintah gerak sampai ESTOP_RESET. */
@@ -424,11 +493,12 @@ function estopFrame(robotId, reason, by) {
   return { code: 'EMERGENCY_STOP', data: { robot_id: robotId, reason: reason || 'WEB', source: 'GATEWAY', latched: latch().has(robotId), from_ui: by, timestamp: new Date().toISOString() } };
 }
 
-const ATTENTION_REASONS = new Set(['PICKUP_TIMEOUT', 'IDENTITY_BLOCKED']);
+const ATTENTION_REASONS = new Set(['PICKUP_TIMEOUT', 'IDENTITY_BLOCKED', 'NURSE_REQUEST']);
 
-function clearAttention(robotId) {
+/** `sameBed`: robot hanya berputar di bed yang sama, jadi pasien yang memanggil perawat masih menunggu. */
+function clearAttention(robotId, sameBed = false) {
   const open = openAttention.get(robotId);
-  if (!open) return;
+  if (!open || (sameBed && open.data.reason === 'NURSE_REQUEST')) return;
   openAttention.delete(robotId);
   broadcastToUis({ ...open, message_id: generateMessageId(), data: { ...open.data, active: false, timestamp: new Date().toISOString() } }, robotId);
 }
@@ -479,8 +549,9 @@ async function handleUIDownlink(socket, msg) {
   if (!session || !session.identity || session.identity.type !== 'UI') {
     return send(socket, { code: 'ERROR', data: { error: 'UI_SESSION_REQUIRED', message: 'Downlink hanya dari sesi SI UI' } });
   }
-  if (msg.code === 'HMI_REPORT') return handleHmiReport(socket, msg);
+  if (msg.code === 'HMI_REPORT') return handleHmiReport(socket, session, msg);
   if (msg.code === 'HMI_ATTENTION') return handleHmiAttention(socket, session, msg);
+  if (CALL_FROM_TABLET.has(msg.code)) return handleHmiCall(socket, session, msg);
   if (!DOWNLINK_CODES.has(msg.code)) {
     return send(socket, { code: 'ERROR', data: { error: 'CODE_NOT_ALLOWED', message: `Kode downlink tidak diizinkan: ${msg.code}` } });
   }
@@ -519,13 +590,14 @@ async function handleUIDownlink(socket, msg) {
   }
   const delivered = send(sock, frame);
   if (delivered && msg.code === 'PICKUP_CONFIRM') {
-    clearAttention(target);
+    clearAttention(target, bedside.confirmed(target, msg.data));
     // Backend tidak melihat downlink UI. Hanya tablet terpasang yang boleh jadi sumber catatan pengambilan obat.
     if (session.identity.auth === 'device' && Number.isInteger(msg.data?.sequence)) {
       backendEvents.forward({ code: 'PICKUP_CONFIRM', message_id: generateMessageId(), data: { robot_id: target, sequence: msg.data.sequence,
         collected: msg.data.collected !== false, method: typeof msg.data.method === 'string' ? msg.data.method.slice(0, 40) : 'UNKNOWN', source: 'HMI', timestamp: new Date().toISOString() } });
     }
   }
+  if (delivered && msg.code === 'PRESENT_DONE') bedside.presentDone(target);
   if (delivered && msg.code === 'MAPPING_FLAG' && frame.data && typeof frame.data.goal_name === 'string') pendingFlagLabel.set(target, frame.data.goal_name.slice(0, 80));
   send(socket, {
     code: isTargetedStop(msg.code, msg.data) ? 'STOP_DELIVERY' : 'DOWNLINK_SENT',
@@ -560,6 +632,7 @@ async function deliverRobotCommand(envelope) {
   if (socket) {
     let sent = send(socket, built.frames[0]);
     if (sent && data.command === 'CMD_DISPATCH_OP') clearAttention(robotId);
+    if (sent && data.command === 'CMD_PICKUP_CONFIRM') bedside.confirmed(robotId, data.params);
     // Frame berikutnya (mis. INTERRUPT lalu INTERRUPT_CONFIRM) diberi jeda agar robot sempat berpindah mode.
     built.frames.slice(1).forEach((f, i) => setTimeout(() => { if (!latch().has(robotId)) send(socket, f); }, 400 * (i + 1)));
     return { accepted: sent, reason: sent ? 'SENT_UNCONFIRMED' : 'ROBOT_OFFLINE',
@@ -662,5 +735,5 @@ async function handleIncoming(socket, rawData) {
   }
 }
 
-module.exports = { handleIncoming, handleDisconnect, broadcastPresence, sendError, send, deliverRobotCommand, deliverHmiBrief, deliverHmiRoute, pairing,
+module.exports = { handleIncoming, handleDisconnect, broadcastPresence, sendError, send, deliverRobotCommand, deliverHmiBrief, deliverHmiRoute, deliverHmiCall, pairing,
   _internal: { setDeviceRegistry: (r) => { deviceRegistry = r; }, setEstopLatch: (l) => { estopLatch = l; } } };

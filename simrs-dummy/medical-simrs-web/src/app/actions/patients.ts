@@ -7,7 +7,8 @@ import { PERMISSION_CODES } from "@/lib/rbac";
 import { patientSchema } from "@/lib/validations";
 import { createPatient } from "@/lib/master-data";
 import { claimBedForPatient, releaseBedIfUnused } from "@/lib/bed-availability";
-import { ACTIVE_DELIVERY_STATUSES } from "@/lib/delivery-status";
+import { ACTIVE_DELIVERY_STATUSES, requestStatusAfter } from "@/lib/delivery-status";
+import { enqueueOutbox } from "@/lib/outbox";
 import { parseAllergies } from "@/lib/clinical";
 import { revalidatePath } from "next/cache";
 
@@ -207,8 +208,40 @@ export async function dischargePatientAction(
     return { success: false, error: "Pasien sudah selesai rawat inap" };
   }
 
+  // Robot masih di jalan: tunggu atau batalkan dulu. Lewat 60 menit tanpa kabar dianggap terputus (batas misi NEVO).
+  const running = await prisma.deliveryRequest.findFirst({
+    where: { prescription: { patientId }, status: { in: ["PENDING_INTEGRATION", "IN_TRANSIT"] },
+      updatedAt: { gt: new Date(Date.now() - 60 * 60_000) } },
+    select: { id: true },
+  });
+  if (running) {
+    return { success: false, error: "Robot sedang mengantar obat ke pasien ini. Tunggu sampai tiba atau batalkan misinya di web monitoring." };
+  }
+
   try {
     await prisma.$transaction(async (tx) => {
+      // Permintaan obat yang belum tiba ditutup; yang sudah tiba tetap menjadi riwayat.
+      const open = await tx.deliveryRequest.findMany({
+        where: { prescription: { patientId }, status: { in: ["DELIVERY_REQUESTED", "PENDING_INTEGRATION", "IN_TRANSIT"] } },
+        select: { id: true, requestCode: true, status: true,
+          events: { where: { statusAfter: { in: ["PENDING_INTEGRATION", "ARRIVED_AT_ROOM"] } }, select: { statusAfter: true } } },
+      });
+      for (const d of open) {
+        const notes = "Ditutup karena pasien selesai rawat inap";
+        const everArrived = d.events.some((e) => e.statusAfter === "ARRIVED_AT_ROOM");
+        const changed = await tx.deliveryRequest.updateMany({
+          where: { id: d.id, status: d.status },
+          data: { status: requestStatusAfter("CANCELLED", everArrived) },
+        });
+        if (changed.count !== 1) throw new Error("Status pengantaran baru saja berubah. Muat ulang halaman lalu coba lagi.");
+        await tx.deliveryEvent.create({
+          data: { deliveryRequestId: d.id, eventType: "STATUS_CHANGE", statusBefore: d.status, statusAfter: "CANCELLED",
+            actorId: actor.userId, isSimulation: false, notes, payload: { source: "simrs" } },
+        });
+        await enqueueOutbox(tx, { requestCode: d.requestCode, from: d.status, to: "CANCELLED", note: notes,
+          tripNo: d.events.filter((e) => e.statusAfter === "PENDING_INTEGRATION").length });
+      }
+
       // Pulang otomatis membebaskan bed agar bisa dipakai pasien lain.
       // roomCode dipertahankan sebagai riwayat ruang perawatan terakhir.
       await tx.patient.update({
@@ -237,6 +270,7 @@ export async function dischargePatientAction(
   revalidatePath(`/pasien/${patientId}`);
   revalidatePath("/pasien");
   revalidatePath("/bangsal");
+  revalidatePath("/pengantaran");
   return { success: true };
 }
 

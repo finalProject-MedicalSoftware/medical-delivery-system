@@ -1,5 +1,7 @@
 package id.nevo.monitoring;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -18,12 +20,14 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A single-instance, short-lived signaling mailbox. Only call metadata is durable.
- * The feature is off by default; real-robot calls have no safety provenance and are denied.
+ * The feature is off by default. Real-robot calls need a second flag (gateway-enabled): the gateway then
+ * carries the same mailbox to the paired tablet, only while the robot stands at a bed.
  */
 @Service
 public class VoiceCallService {
@@ -33,6 +37,9 @@ public class VoiceCallService {
     private final boolean syntheticEnabled;
     private final String robotMode;
     private final SimulatorVoiceIdentityService simulatorIdentity;
+    private final boolean gatewayEnabled;
+    private final InternalPublisher publisher;
+    private final ObjectMapper json = new ObjectMapper();
     private final ConcurrentHashMap<UUID, Mailbox> mailboxes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Instant> deviceSeen = new ConcurrentHashMap<>();
 
@@ -40,7 +47,11 @@ public class VoiceCallService {
     public VoiceCallService(JdbcTemplate db, SimulatorVoiceIdentityService simulatorIdentity,
                             @Value("${nevo.voice.enabled:false}") boolean enabled,
                             @Value("${nevo.voice.synthetic-enabled:false}") boolean syntheticEnabled,
-                            @Value("${nevo.robot.mode:sim}") String robotMode) {
+                            @Value("${nevo.robot.mode:sim}") String robotMode,
+                            @Value("${nevo.voice.gateway-enabled:false}") boolean gatewayEnabled,
+                            InternalPublisher publisher) {
+        this.gatewayEnabled = gatewayEnabled;
+        this.publisher = publisher;
         this.db = db;
         this.enabled = enabled;
         this.syntheticEnabled = syntheticEnabled;
@@ -50,7 +61,7 @@ public class VoiceCallService {
 
     /** Package-private constructor retained for isolated state-machine unit tests. */
     VoiceCallService(JdbcTemplate db, boolean enabled, boolean syntheticEnabled, String robotMode) {
-        this(db, null, enabled, syntheticEnabled, robotMode);
+        this(db, null, enabled, syntheticEnabled, robotMode, false, null);
     }
 
     static ResponseStatusException reject(HttpStatus status, String reason) {
@@ -64,6 +75,7 @@ public class VoiceCallService {
     private static final class Mailbox {
         final List<Map<String, Object>> events = new ArrayList<>();
         volatile Instant webSeen = Instant.now();
+        volatile String gatewayRobot; // terisi = tablet dicapai lewat gateway
         boolean offerSent;
         boolean answerSent;
         int signalCount;
@@ -80,6 +92,53 @@ public class VoiceCallService {
             box.events.add(event);
             if (box.events.size() > 256) box.events.remove(0);
         }
+        if (box.gatewayRobot != null) toTablet(box.gatewayRobot, callId, code, data);
+    }
+
+    /** Hanya sinyal dari web dan akhir panggilan yang diteruskan; CALL_REQUEST dikirim terperiksa di request(). */
+    private void toTablet(String robotId, UUID callId, String code, Map<String, Object> data) {
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("robot_id", robotId);
+        frame.put("code", code);
+        frame.put("call_id", callId.toString());
+        if ("CALL_END".equals(code)) frame.put("reason", data.get("reason"));
+        else if ("CALL_SIGNAL".equals(code) && "WEB".equals(data.get("from"))) {
+            String kind = String.valueOf(data.get("kind")), payload = String.valueOf(data.get("payload"));
+            frame.put("kind", kind);
+            try {
+                frame.put("payload", "ice".equals(kind) ? json.readValue(payload, Map.class) : Map.of("type", kind, "sdp", payload));
+            } catch (JsonProcessingException ex) {
+                return; // kandidat rusak diabaikan; kandidat lain tetap dipakai
+            }
+        } else return;
+        publisher.publishHmiCall(frame);
+    }
+
+    /** Frame CALL_* dari tablet terpasang (gateway sudah memeriksa token perangkatnya). */
+    public Map<String, Object> tabletEvent(String code, Map<String, Object> data) {
+        requireEnabled();
+        if (!gatewayEnabled) throw reject(HttpStatus.SERVICE_UNAVAILABLE, "VOICE_GATEWAY_DISABLED");
+        UUID id;
+        try { id = UUID.fromString(Objects.toString(data.get("call_id"), "")); }
+        catch (IllegalArgumentException ex) { throw reject(HttpStatus.BAD_REQUEST, "CALL_ID_INVALID"); }
+        HmiIntegrationService.Principal tablet =
+                new HmiIntegrationService.Principal(null, null, Objects.toString(data.get("robot_id"), ""));
+        return switch (code) {
+            case "CALL_ACCEPT" -> accept(id, tablet);
+            case "CALL_DECLINE" -> decline(id, tablet);
+            case "CALL_END" -> end(id, null, tablet, Objects.toString(data.get("reason"), null));
+            case "CALL_SIGNAL" -> {
+                String kind = Objects.toString(data.get("kind"), "");
+                Object payload = data.get("payload");
+                try {
+                    yield signal(id, null, tablet, kind, "ice".equals(kind) ? json.writeValueAsString(payload)
+                            : payload instanceof Map<?, ?> m ? Objects.toString(m.get("sdp"), null) : null);
+                } catch (JsonProcessingException ex) {
+                    throw reject(HttpStatus.BAD_REQUEST, "SIGNAL_INVALID");
+                }
+            }
+            default -> throw reject(HttpStatus.BAD_REQUEST, "CALL_CODE_INVALID");
+        };
     }
 
     private Map<String, Object> call(UUID callId) {
@@ -99,7 +158,8 @@ public class VoiceCallService {
 
     private Map<String, Object> deviceCall(UUID id, HmiIntegrationService.Principal device) {
         Map<String, Object> row = call(id);
-        if (!device.deviceId().equals(row.get("device_id")) || !device.robotId().equals(row.get("robot_id")))
+        // device_id kosong di kedua sisi = panggilan lewat gateway; perangkat P-256 selalu punya deviceId.
+        if (!Objects.equals(device.deviceId(), row.get("device_id")) || !device.robotId().equals(row.get("robot_id")))
             throw reject(HttpStatus.FORBIDDEN, "CALL_DEVICE_MISMATCH");
         return row;
     }
@@ -108,8 +168,25 @@ public class VoiceCallService {
         return ACTIVE.contains(row.get("state"));
     }
 
+    /** Robot fisik: tablet terpasang tersambung dan robot berhenti di bed menurut gateway, dan misinya tercatat tiba. */
+    private Map<String, Object> eligibleGateway(String robotId) {
+        if (robotId == null || !robotId.matches("[A-Za-z0-9_-]{1,50}"))
+            throw reject(HttpStatus.BAD_REQUEST, "ROBOT_ID_INVALID");
+        List<UUID> stops = db.queryForList(
+                "SELECT m.id FROM t_mission m WHERE m.robot_id=? AND m.simulated=false AND m.status='SUCCEEDED' " +
+                "AND m.updated_at>now()-interval '60 minutes' ORDER BY m.updated_at DESC LIMIT 1", UUID.class, robotId);
+        if (stops.isEmpty()) throw reject(HttpStatus.CONFLICT, "STOP_NOT_VERIFIABLE");
+        publisher.publishHmiCallChecked(Map.of("robot_id", robotId, "code", "CALL_PROBE"));
+        return Map.of("stopMissionId", stops.get(0));
+    }
+
+    private boolean viaGateway() {
+        return gatewayEnabled && "real".equalsIgnoreCase(robotMode);
+    }
+
     private Map<String, Object> eligible(String robotId) {
         requireEnabled();
+        if (viaGateway()) return eligibleGateway(robotId);
         if (!syntheticEnabled || !"sim".equalsIgnoreCase(robotMode))
             throw reject(HttpStatus.SERVICE_UNAVAILABLE, "VOICE_SAFETY_APPROVAL_PENDING");
         if (robotId == null || !robotId.matches("[A-Za-z0-9_-]{1,50}"))
@@ -143,11 +220,11 @@ public class VoiceCallService {
                     "SELECT count(*) FROM h_voice_call WHERE robot_id=? AND state IN ('REQUESTED','CONNECTING','CONNECTED')",
                     Integer.class, robotId);
             return Map.of("available", busy != null && busy == 0, "reason",
-                    busy != null && busy == 0 ? "READY_SYNTHETIC_ONLY" : "ROBOT_BUSY",
-                    "robotId", robotId, "simulatedOnly", true);
+                    busy != null && busy == 0 ? viaGateway() ? "READY" : "READY_SYNTHETIC_ONLY" : "ROBOT_BUSY",
+                    "robotId", robotId, "simulatedOnly", !viaGateway());
         } catch (ResponseStatusException ex) {
             return Map.of("available", false, "reason", ex.getReason(), "robotId",
-                    robotId == null ? "" : robotId, "simulatedOnly", true);
+                    robotId == null ? "" : robotId, "simulatedOnly", !viaGateway());
         }
     }
 
@@ -168,7 +245,18 @@ public class VoiceCallService {
             throw reject(HttpStatus.CONFLICT, "ROBOT_BUSY");
         }
         emit(id, "CALL_REQUEST", Map.of("callId", id, "robotId", robotId, "from", caller,
-                "audioOnly", true, "simulatedOnly", true));
+                "audioOnly", true, "simulatedOnly", !viaGateway()));
+        if (viaGateway()) {
+            mailboxes.get(id).gatewayRobot = robotId;
+            try {
+                // Gagal terkirim = seluruh transaksi batal, jadi robot tidak tertinggal berstatus sibuk.
+                publisher.publishHmiCallChecked(Map.of("robot_id", robotId, "code", "CALL_REQUEST",
+                        "call_id", id.toString(), "from", Map.of("role", "NURSE", "name", caller)));
+            } catch (ResponseStatusException ex) {
+                mailboxes.remove(id);
+                throw ex;
+            }
+        }
         return Map.of("callId", id, "state", "REQUESTED", "robotId", robotId);
     }
 
@@ -310,10 +398,11 @@ public class VoiceCallService {
         for (Map<String, Object> row : rows) {
             UUID id = (UUID) row.get("call_id");
             Mailbox box = mailboxes.get(id);
-            Instant seen = deviceSeen.get((UUID) row.get("device_id"));
-            boolean disconnected = !Boolean.TRUE.equals(row.get("device_active"))
-                    || box == null || box.webSeen.isBefore(now.minusSeconds(20))
-                    || seen == null || seen.isBefore(now.minusSeconds(20));
+            boolean gateway = row.get("device_id") == null; // tablet terputus terlihat dari WebRTC di web
+            Instant seen = gateway ? null : deviceSeen.get((UUID) row.get("device_id"));
+            boolean disconnected = box == null || box.webSeen.isBefore(now.minusSeconds(20))
+                    || (!gateway && (!Boolean.TRUE.equals(row.get("device_active"))
+                    || seen == null || seen.isBefore(now.minusSeconds(20))));
             boolean timedOut = ((Timestamp) row.get("expires_at")).toInstant().isBefore(now);
             if (disconnected || timedOut) {
                 String state = timedOut ? "TIMED_OUT" : "FAILED";

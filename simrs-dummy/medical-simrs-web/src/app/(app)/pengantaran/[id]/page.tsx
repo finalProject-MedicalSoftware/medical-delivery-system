@@ -3,10 +3,14 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Truck, Info } from "lucide-react";
 import { StatusBadge, cardCls } from "@/components/ui";
-import { DELIVERY_STATUS_LABELS } from "@/lib/delivery-status";
+import { groupTrips, TRIP_RESULT_LABELS } from "@/lib/delivery-trips";
 import { bedDisplayName } from "@/lib/bed-info";
 
 export const dynamic = "force-dynamic";
+
+const clock = (d: Date) =>
+  d.toLocaleString("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const minutesBetween = (a: Date, b: Date) => Math.max(1, Math.round((b.getTime() - a.getTime()) / 60_000));
 
 export default async function PengantaranDetailPage({
   params,
@@ -31,6 +35,11 @@ export default async function PengantaranDetailPage({
   });
 
   if (!delivery) notFound();
+
+  const trips = groupTrips(delivery.events);
+  // Pembatalan di luar perjalanan (ditutup petugas atau pasien selesai rawat inap).
+  const closedNote = delivery.events.findLast(
+    (e) => e.statusAfter === "CANCELLED" && (e.payload as { source?: string } | null)?.source !== "monitoring");
 
   return (
     <div className="space-y-5">
@@ -128,37 +137,34 @@ export default async function PengantaranDetailPage({
 
       {!delivery.prescriptionItem && <p className="text-xs text-amber-700">Data historis: permintaan ini belum mempunyai identitas item obat terverifikasi dan tidak eligible untuk misi baru.</p>}
 
-      {/* Event timeline */}
+      {/* Riwayat per perjalanan robot */}
       <div className={cardCls}>
         <h2 className="mb-4 text-sm font-semibold text-slate-900">
-          Riwayat Status ({delivery.events.length})
+          Riwayat Pengiriman{trips.length > 0 ? ` (${trips.length} kali)` : ""}
         </h2>
-        {delivery.events.length === 0 ? (
-          <p className="text-xs text-slate-400">Belum ada event</p>
-        ) : (
-          <ol className="relative space-y-4 border-l border-slate-200 pl-5">
-            {delivery.events.map((ev) => (
-              <li key={ev.id} className="relative">
-                <span
-                  aria-hidden="true"
-                  className="absolute -left-[27px] top-1 h-3 w-3 rounded-full bg-teal-600"
-                />
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-slate-900">{DELIVERY_STATUS_LABELS[ev.statusAfter as keyof typeof DELIVERY_STATUS_LABELS] ?? ev.statusAfter}</span>
-                  </div>
-                  {ev.statusBefore && (
-                    <p className="text-xs text-slate-400">dari: {DELIVERY_STATUS_LABELS[ev.statusBefore as keyof typeof DELIVERY_STATUS_LABELS] ?? ev.statusBefore}</p>
-                  )}
-                  {ev.notes && <p className="text-xs text-slate-500">{ev.notes}</p>}
-                  <p className="text-xs text-slate-400">
-                    {new Date(ev.createdAt).toLocaleString("id-ID")}
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ol>
-        )}
+        <ol className="space-y-3">
+          {trips.map((trip) => (
+            <li key={trip.no} className="rounded-lg border border-slate-200 p-3">
+              <p className="text-sm font-semibold text-slate-900">
+                Pengiriman ke-{trip.no}: {TRIP_RESULT_LABELS[trip.result]}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">
+                Berangkat {clock(trip.departedAt)}
+                {trip.arrivedAt ? `, tiba ${clock(trip.arrivedAt)} (${minutesBetween(trip.departedAt, trip.arrivedAt)} menit)` : ""}
+                {trip.endedAt && !trip.arrivedAt ? `, berakhir ${clock(trip.endedAt)}` : ""}
+              </p>
+              <p className="text-xs text-slate-500">
+                {[trip.robot && `Robot ${trip.robot}`, trip.compartmentNo !== null && `Kompartemen ${trip.compartmentNo + 1}`]
+                  .filter(Boolean).join(" · ")}
+              </p>
+            </li>
+          ))}
+        </ol>
+        {trips.length === 0 && <p className="text-xs text-slate-500">Belum dikirim oleh robot.</p>}
+        <p className="mt-3 text-xs text-slate-500">
+          Permintaan dibuat {clock(delivery.requestedAt)}
+          {closedNote ? `. ${closedNote.notes ?? "Dibatalkan"} (${clock(closedNote.createdAt)})` : ""}
+        </p>
       </div>
     </div>
   );

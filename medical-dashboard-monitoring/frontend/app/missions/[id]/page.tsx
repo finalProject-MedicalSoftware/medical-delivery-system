@@ -6,7 +6,7 @@ import { notFound, useParams } from 'next/navigation';
 import { useApp } from '../../components/AppShell';
 import { useLanguage } from '../../components/LanguageProvider';
 import { PageHeading } from '../../components/NevoUI';
-import { confirmDialog } from '../../components/Feedback';
+import { cancelMission as requestCancel } from '../../lib/cancel-mission';
 import { statusPillClass, missionStatusLabel } from '../../lib/mission-status';
 import { ArrowLeft, Navigation, Ban, Clock, User, MapPin, KeyRound, Bot, RefreshCw, Package } from 'lucide-react';
 
@@ -47,11 +47,9 @@ export default function MissionDetailPage() {
   if (!validId) notFound();
 
   const cancelMission = async () => {
-    if (!(await confirmDialog({ title: t.cancelConfirm, danger: true, confirmText: 'Batalkan misi', cancelText: 'Kembali' }))) return;
     setBusy(true);
     try {
-      await request(`missions/${id}/cancel`, { method: 'POST' });
-      load();
+      if (await requestCancel(request, id, language)) load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -106,6 +104,11 @@ export default function MissionDetailPage() {
           <span className={`status-pill ${statusPillClass(mission.status)} ml-2`}>
             {missionStatusLabel(mission.status, dict)}
           </span>
+          {mission.tripNo > 1 && (
+            <span className="status-pill status-info ml-1">
+              {language === 'id' ? `Pengiriman ke-${mission.tripNo}` : `Delivery #${mission.tripNo}`}
+            </span>
+          )}
           {mission.status === 'QUEUED' && mission.queuePosition != null && (
             <span className="status-pill status-warning ml-1 font-mono">
               {t.queuePosition}: #{mission.queuePosition}
@@ -224,6 +227,7 @@ export default function MissionDetailPage() {
                     {new Date(evt.happenedAt).toLocaleString(locale)}
                   </span>
                 </div>
+                {evt.message && <p className="mt-0.5 txt-main">{evt.message}</p>}
               </div>
             ))
           ) : (

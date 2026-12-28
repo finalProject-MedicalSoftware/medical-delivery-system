@@ -73,6 +73,41 @@ public class InternalPublisher {
         send("HMI_ROUTE", data, "", "");
     }
 
+    /** Sinyal panggilan suara ke tablet terpasang. Berisi SDP, jadi gateway tidak meneruskannya ke dashboard atau Kafka. */
+    public void publishHmiCall(Map<String, Object> data) {
+        send("HMI_CALL", data, "", "");
+    }
+
+    /** CALL_PROBE / CALL_REQUEST: perlu kepastian tablet menerima. 409 membawa alasan gateway (TABLET_OFFLINE, ROBOT_NOT_AT_BED). */
+    public void publishHmiCallChecked(Map<String, Object> data) {
+        if (!isConfigured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "GATEWAY_NOT_CONFIGURED");
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("v", 1);
+        envelope.put("eventId", UUID.randomUUID().toString());
+        envelope.put("type", "HMI_CALL");
+        envelope.put("occurredAt", Instant.now().toString());
+        envelope.put("data", data);
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(3))
+                    .header("Content-Type", "application/json")
+                    .header("X-Internal-Secret", secret)
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(envelope)))
+                    .build();
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 202) return;
+            if (response.statusCode() == 409)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, json.readTree(response.body()).path("error").asText("TABLET_OFFLINE"));
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "GATEWAY_UNAVAILABLE");
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            log.warn("internal-publish panggilan gagal: {}", e.getClass().getSimpleName());
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "GATEWAY_UNAVAILABLE");
+        }
+    }
+
     /** Real robot commands need the gateway response before the API can return 202. */
     public void publishCommandChecked(Object data) {
         if (!isConfigured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Gateway belum dikonfigurasi");

@@ -341,6 +341,12 @@ Endpoint `GET /internal/robots` (header `X-Internal-Secret`, sama seperti
 Keputusan gate "real" pada §6 dibuka terpisah dengan keputusan tertulis
 (setuju 3/11/2026).
 
+### 5e. Frame khusus tablet terpasang (2026-12-26)
+
+Gateway menangani sendiri `HMI_REPORT`, `HMI_ATTENTION`, `HMI_RESUME`, dan `CALL_*` (selain `CALL_STATE`): tidak pernah diteruskan ke robot, tidak ada
+perubahan pada protokol robot. Rincian di `hmi.md` "Tambahan 2026-12-26". Gateway membaca `GOAL_COMPLETE`, `ACK`, `INIT`, dan `PICKUP_CONFIRM` yang lewat
+hanya untuk mencatat apakah robot sedang berada di samping pasien.
+
 ## 6. Fase dan batas klaim
 
 - `sim`: stand-in/simulator boleh dipakai untuk validasi envelope dan UI.

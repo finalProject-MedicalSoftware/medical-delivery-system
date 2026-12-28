@@ -9,10 +9,11 @@ import { buildInstructions } from "@/lib/dosage";
 import { revalidatePath } from "next/cache";
 import { PrescriptionStatus, Prisma } from "@prisma/client";
 import { enqueueOutbox } from "@/lib/outbox";
+import { localDay } from "@/lib/report";
 
 // Generate sequential prescription code
 async function generatePrescriptionCode(): Promise<string> {
-  const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const today = localDay(new Date()).replace(/-/g, "");
   const count = await prisma.prescription.count({
     where: { code: { startsWith: `RX-${today}` } },
   });

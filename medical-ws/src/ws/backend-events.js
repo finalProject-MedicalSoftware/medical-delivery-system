@@ -20,4 +20,44 @@ function forward(frame) {
   }).catch((err) => logger.warn('[BackendEvents] gagal kirim:', frame.code, err.message));
 }
 
-module.exports = { forward };
+/**
+ * Simpan laporan HMI dan tunggu jawabannya. `null` = belum pasti tersimpan (tablet mengirim ulang);
+ * objek = jawaban backend {stored, reason}, termasuk penolakan tetap yang tidak perlu diulang.
+ */
+async function store(frame) {
+  if (!config.BACKEND_EVENTS_URL || !config.INTERNAL_PUBLISH_SECRET) return null;
+  try {
+    const res = await fetch(config.BACKEND_EVENTS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Internal-Secret': config.INTERNAL_PUBLISH_SECRET },
+      body: JSON.stringify(frame),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) { logger.warn('[BackendEvents] laporan HMI belum tersimpan:', res.status); return null; }
+    const body = await res.json();
+    return typeof body.stored === 'boolean' ? body : null; // backend lama: belum mengenal HMI_REPORT
+  } catch (err) {
+    logger.warn('[BackendEvents] laporan HMI belum tersimpan:', err.message);
+    return null;
+  }
+}
+
+/** Sinyal panggilan suara dari tablet; true = diterima backend. Isi SDP tidak pernah dicatat di log. */
+async function call(frame) {
+  if (!config.BACKEND_EVENTS_URL || !config.INTERNAL_PUBLISH_SECRET) return false;
+  try {
+    const res = await fetch(config.BACKEND_EVENTS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Internal-Secret': config.INTERNAL_PUBLISH_SECRET },
+      body: JSON.stringify(frame),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) logger.warn('[BackendEvents] panggilan suara ditolak backend:', res.status, frame.code);
+    return res.ok;
+  } catch (err) {
+    logger.warn('[BackendEvents] panggilan suara gagal:', frame.code, err.message);
+    return false;
+  }
+}
+
+module.exports = { forward, store, call };

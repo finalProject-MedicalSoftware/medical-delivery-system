@@ -91,4 +91,39 @@ console.log('✅ scripts/check.js — semua check lolos (channel, envelope, dedu
   assert.ok(!normalizeHmiReport({ ...good, replays: -1 }).ok);
   assert.ok(!normalizeHmiReport({ ...good, identity: { ...good.identity, method: 'face' } }).ok);
   assert.ok(!normalizeHmiReport(null).ok);
+  // field aditif: tablet lama tanpa missionId tetap diterima, nilai di luar daftar ditolak
+  assert.strictEqual(r.report.missionId, null);
+  assert.strictEqual(r.report.outcome, 'IN_PROGRESS');
+  assert.ok(!normalizeHmiReport({ ...good, missionId: 'MRN-1' }).ok);
+  assert.ok(!normalizeHmiReport({ ...good, outcome: 'RECEIVED' }).ok);
+}
+
+// -- pemulihan sesi tablet (BedsideTracker) -------------------------------
+{
+  const { BedsideTracker, HELD_AFTER_MS } = require('../src/core/bedside');
+  let now = 0;
+  const b = new BedsideTracker(() => now);
+  const brief = { missionId: 'm1', sequence: 1, rotateSequence: 2, items: [{ name: 'Obat contoh' }] };
+  const resume = () => b.frames().find((f) => f.code === 'HMI_RESUME')?.data;
+  b.uplink('R', 'GOAL_COMPLETE', { sequence: 1 });
+  b.brief('R', brief);
+  assert.strictEqual(resume().phase, 'ARRIVED');
+  assert.strictEqual(b.confirmed('R', { sequence: 1, method: 'ROTATE_ADVANCE' }), true, 'masih di bed yang sama');
+  b.brief('R', brief);
+  assert.strictEqual(resume().phase, 'ROTATING', 'BRIEF ulang tidak memundurkan fase');
+  assert.strictEqual(b.atBed('R'), false, 'panggilan suara tidak dimulai saat robot berputar');
+  assert.strictEqual(b.uplink('R', 'GOAL_COMPLETE', { sequence: 2 }), true);
+  assert.strictEqual(resume().phase, 'WAITING_PICKUP');
+  assert.strictEqual(b.atBed('R'), true);
+  b.skipped('R', 'm1');
+  assert.deepStrictEqual([resume().held, resume().brief], [true, null], 'pasien dilewati: obat tidak dikirim lagi');
+  assert.strictEqual(b.confirmed('R', { sequence: 2 }), false);
+  assert.strictEqual(resume(), undefined);
+  b.brief('R', { ...brief, missionId: 'm2' }); // tanpa GOAL_COMPLETE yang cocok
+  assert.strictEqual(resume().held, true, 'fase tidak pasti tidak boleh melepas robot sendiri');
+  b.uplink('R', 'GOAL_COMPLETE', { sequence: 1 }); b.brief('R', { ...brief, missionId: 'm3' });
+  now += HELD_AFTER_MS + 1;
+  assert.strictEqual(resume().brief, null, 'data obat dibuang setelah batas waktu');
+  b.uplink('R', 'ACK', { command_id: 'OP', status: 'ENQUEUED' });
+  assert.strictEqual(b.frames().length, 0);
 }

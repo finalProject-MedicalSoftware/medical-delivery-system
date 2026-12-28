@@ -54,11 +54,22 @@ export const PRESCRIPTION_STATUS_LABELS: Record<PrescriptionStatus, string> = {
 export const DELIVERY_TRANSITIONS: Partial<Record<DeliveryStatus, DeliveryStatus[]>> = {
   DELIVERY_REQUESTED: ["PENDING_INTEGRATION", "CANCELLED"],
   PENDING_INTEGRATION: ["IN_TRANSIT", "CANCELLED"],
-  IN_TRANSIT: ["ARRIVED_AT_ROOM", "CANCELLED"],
+  // PENDING_INTEGRATION dari IN_TRANSIT/ARRIVED_AT_ROOM = kirim ulang oleh NEVO, hanya selama pasien masih dirawat.
+  IN_TRANSIT: ["ARRIVED_AT_ROOM", "CANCELLED", "PENDING_INTEGRATION"],
   // HANDOVER_CONFIRMED: edge historis, dikecualikan receiver mesin.
   // NOT_COLLECTED boleh dilaporkan robot/backend (timeout pengambilan); terminal.
-  ARRIVED_AT_ROOM: ["HANDOVER_CONFIRMED", "NOT_COLLECTED"],
+  ARRIVED_AT_ROOM: ["HANDOVER_CONFIRMED", "NOT_COLLECTED", "PENDING_INTEGRATION"],
 };
+
+/** Kirim ulang: robot berangkat lagi untuk permintaan yang sudah pernah jalan. */
+export function isResend(from: string, to: string): boolean {
+  return to === "PENDING_INTEGRATION" && (from === "ARRIVED_AT_ROOM" || from === "IN_TRANSIT");
+}
+
+/** Perjalanan ulang yang batal tidak menutup permintaan yang obatnya sudah pernah tiba. */
+export function requestStatusAfter(to: DeliveryStatus, everArrived: boolean): DeliveryStatus {
+  return to === "CANCELLED" && everArrived ? "ARRIVED_AT_ROOM" : to;
+}
 
 /** Status pengantaran yang masih berjalan (untuk read API monitoring). */
 export const ACTIVE_DELIVERY_STATUSES: DeliveryStatus[] = [

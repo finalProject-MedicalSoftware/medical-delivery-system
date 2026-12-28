@@ -24,7 +24,7 @@ export interface RobotAlerts {
   estopLatched?: boolean;
   estopReleasedAt?: number;
   stuck?: { reason: string; at: number };
-  attention?: { sequence: number; reason: 'PICKUP_TIMEOUT' | 'IDENTITY_BLOCKED'; at: number };
+  attention?: { sequence: number; reason: 'PICKUP_TIMEOUT' | 'IDENTITY_BLOCKED' | 'NURSE_REQUEST'; at: number };
 }
 
 /** Frame buatan gateway: tanpa sessionEpoch, jadi tidak ikut guard urutan telemetri dan bukan bukti robot hidup. */
@@ -35,7 +35,7 @@ export function applyAlerts(e: RobotAlerts, code: string, d: any, now: number): 
   if (code === 'EMERGENCY_STOP') { e.estopLatched = d.latched !== false; e.estopReleasedAt = undefined; }
   if (code === 'ESTOP_RESET') { if (e.estopLatched) e.estopReleasedAt = now; e.estopLatched = false; }
   if (code === 'HMI_ATTENTION') {
-    e.attention = d.active === true && (d.reason === 'PICKUP_TIMEOUT' || d.reason === 'IDENTITY_BLOCKED')
+    e.attention = d.active === true && (d.reason === 'PICKUP_TIMEOUT' || d.reason === 'IDENTITY_BLOCKED' || d.reason === 'NURSE_REQUEST')
       ? { sequence: Number(d.sequence), reason: d.reason, at: Date.parse(d.timestamp) || now } : undefined;
   }
   if (code === 'ROBOT_STUCK') e.stuck = { reason: typeof d.reason === 'string' ? d.reason.slice(0, 200) : '', at: now };

@@ -100,6 +100,29 @@ class RealMissionServiceTest {
     }
 
     @Test
+    void everyRequestInTheCompartmentIsReportedToSimrs() {
+        when(simrs.isWriteLive()).thenReturn(true);
+        when(simrs.postDeliveryStatus(any(), any(), any(), any(), any())).thenReturn(Map.of("httpStatus", 200));
+        when(db.queryForList(contains("manifest_sequence=?"), eq("TFRB5"), eq(1)))
+                .thenReturn(List.of(Map.of("id", missionId, "request_code", "DELIV-1", "room_code", "R-1", "compartment_no", 3)));
+        when(db.queryForList(contains("FROM t_mission_delivery_request"), eq(String.class), eq(missionId))).thenReturn(List.of("DELIV-1", "DELIV-2"));
+        when(db.update(contains("status='SUCCEEDED'"), eq(missionId))).thenReturn(1);
+
+        service.onRobotEvent("GOAL_COMPLETE", Map.of("robot_id", "TFRB5", "sequence", 1));
+
+        verify(simrs, timeout(2000)).postDeliveryStatus(eq("DELIV-1"), eq("ARRIVED_AT_ROOM"), anyString(), eq(3), endsWith(":ARRIVED_AT_ROOM"));
+        verify(simrs, timeout(2000)).postDeliveryStatus(eq("DELIV-2"), eq("ARRIVED_AT_ROOM"), anyString(), eq(3), endsWith(":ARRIVED_AT_ROOM:2"));
+    }
+
+    @Test
+    void requestAlreadyOnTheWayCannotBeSentTwice() {
+        when(db.queryForObject(contains("r.request_code=?"), eq(Integer.class), eq("DELIV-1"))).thenReturn(1);
+        var stops = List.of(new RealMissionService.Stop(UUID.randomUUID(), "R-1", "BED-1", "MRN-1", "DELIV-1", 0, null, "SIMRS_REQUEST"));
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> service.requireNotOnTheWay(stops));
+        assertEquals(409, ex.getStatusCode().value());
+    }
+
+    @Test
     void gatewayRejectionFailsAllMissionsAndPropagates() {
         UUID wp = UUID.randomUUID();
         when(db.queryForList(contains("FROM m_waypoint"), eq(wp))).thenReturn(List.of(Map.of("name", "Bed A", "x", 1.0, "y", 1.0, "yaw", 0.0)));
@@ -128,6 +151,21 @@ class RealMissionServiceTest {
 
         verify(db).update(contains("status='CANCELLED'"), eq(missionId));
         verify(simrs, timeout(2000)).postDeliveryStatus(eq("DELIV-3"), eq("CANCELLED"), anyString(), isNull(), anyString());
+    }
+
+    @Test
+    void cancelOneMissionCancelsRemainingStopsOfSameManifest() {
+        UUID manifest = UUID.randomUUID(), other = UUID.randomUUID();
+        when(db.queryForList(contains("WHERE id=? AND status IN"), eq(missionId))).thenReturn(List.of(Map.of(
+                "id", missionId, "robot_id", "TFRB5", "request_code", "DELIV-1", "room_code", "R-1", "manifest_id", manifest)));
+        when(db.queryForList(contains("WHERE manifest_id=? AND status IN"), eq(manifest))).thenReturn(List.of(Map.of(
+                "id", other, "robot_id", "TFRB5", "request_code", "DELIV-2", "room_code", "R-2")));
+        when(db.update(contains("status='CANCELLED'"), any(UUID.class))).thenReturn(1);
+
+        assertEquals("TFRB5", service.cancelMission(missionId, "perawat"));
+
+        verify(db).update(contains("status='CANCELLED'"), eq(missionId));
+        verify(db).update(contains("status='CANCELLED'"), eq(other));
     }
 
     @Test

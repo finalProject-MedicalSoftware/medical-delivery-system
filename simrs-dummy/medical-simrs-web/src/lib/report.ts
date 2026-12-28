@@ -9,6 +9,10 @@ export interface ReportRow {
   events: { statusAfter: string; createdAt: Date }[];
 }
 
+/** Tanggal YYYY-MM-DD menurut zona waktu server (TZ, WIB di produksi), bukan UTC. */
+export const localDay = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 const minutes = (a: Date, b: Date) => (b.getTime() - a.getTime()) / 60000;
 
@@ -23,7 +27,7 @@ export function summarizeDeliveries(rows: ReportRow[]) {
   const total: number[] = [];
   const perDay: Record<string, number> = {};
   for (const r of rows) {
-    const day = r.requestedAt.toISOString().slice(0, 10);
+    const day = localDay(r.requestedAt);
     perDay[day] = (perDay[day] ?? 0) + 1;
     const inTransit = at(r, "IN_TRANSIT");
     const arrived = at(r, "ARRIVED_AT_ROOM");
