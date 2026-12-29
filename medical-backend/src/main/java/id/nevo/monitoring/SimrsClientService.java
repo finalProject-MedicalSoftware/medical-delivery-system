@@ -563,6 +563,42 @@ public class SimrsClientService {
         return sendDeliveryStatusWithRetry(requestCode, toStatus, note, compartmentNo, idempotencyKey);
     }
 
+    public JsonNode readDeliveryStatus(String requestCode) {
+        JsonNode result = getJson(DELIVERY_STATUS + "?requestCode=" + URLEncoder.encode(requestCode, StandardCharsets.UTF_8));
+        if (!requestCode.equals(result.path("requestCode").asText()) || !result.path("status").isTextual())
+            throw new IllegalStateException("Status SIMRS tidak dapat dikorelasikan");
+        return result;
+    }
+
+    public Map<String, Object> postDeliveryStatusOnce(String requestCode, String toStatus, String note,
+                                                       Integer compartmentNo, String key) {
+        validateStatusRequest(requestCode, toStatus, compartmentNo, key);
+        if (!isWriteLive()) throw new IllegalStateException("SIMRS write tidak tersedia");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("requestCode", requestCode);
+        body.put("toStatus", toStatus);
+        if (note != null && !note.isBlank()) body.put("note", note);
+        if (compartmentNo != null) body.put("compartmentNo", compartmentNo);
+        body.put("idempotencyKey", key);
+        try {
+            SimrsResponse response = send("POST", DELIVERY_STATUS, json.writeValueAsString(body), "application/json");
+            int http = response.statusCode();
+            if (http < 200 || http >= 300) throw new SimrsWriteRejectedException(http);
+            JsonNode result = json.readTree(response.body());
+            if (!result.path("success").asBoolean(false) || !requestCode.equals(result.path("requestCode").asText())
+                    || !toStatus.replaceFirst("^MOCK_", "").equals(result.path("to").asText()))
+                throw new IllegalStateException("Respons SIMRS tidak dapat dikorelasikan");
+            return Map.of("success", true, "httpStatus", http);
+        } catch (SimrsWriteRejectedException ex) {
+            throw ex;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Pengiriman SIMRS terinterupsi", ex);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Pengiriman SIMRS gagal", ex);
+        }
+    }
+
     private static final long[] RETRY_BACKOFF_MS = {1_000, 5_000, 30_000, 120_000}; // kontrak §1.1
 
     /**

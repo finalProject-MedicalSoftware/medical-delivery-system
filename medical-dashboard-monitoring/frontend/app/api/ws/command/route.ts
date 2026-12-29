@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 /**
  * GET  /api/ws/command — snapshot roster robot (dari cache relay).
  * POST /api/ws/command — downlink frame TIFA {code,data} versi UI ke gateway
@@ -5,7 +6,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { simrsUrl } from '../../../lib/ws-config.server';
-import { relayRegistered, rosterSnapshot, sendDownlink } from '../../../lib/ws-relay';
+import { relayRegistered, requestEmergencyStop, rosterSnapshot, sendDownlink } from '../../../lib/ws-relay';
 import { validBffMutation } from '../../../lib/bff-csrf';
 
 // Mirror DOWNLINK_CODES (medical-ws/src/ws/router.js).
@@ -59,11 +60,11 @@ export async function POST(req: NextRequest) {
   // Stop darurat: setiap pengguna yang login boleh menghentikan robot (keselamatan > peran),
   // tanpa gate gerak dan tanpa cek roster (gateway yang menjawab ROBOT_OFFLINE).
   if (code === 'EMERGENCY_STOP') {
-    const sent = sendDownlink({ code, data: { robot_id: data.robot_id, reason: `WEB:${profile.username}`.slice(0, 80) } });
-    console.warn(`[ws/command] EMERGENCY_STOP ${data.robot_id} oleh ${profile.username} (${profile.role}): ${sent ? 'terkirim' : 'relay putus'}`);
-    return sent
-      ? NextResponse.json({ accepted: true, outcome: 'QUEUED_UNCONFIRMED', robotId: data.robot_id })
-      : NextResponse.json({ error: 'RELAY_NOT_CONNECTED' }, { status: 503 });
+    const commandId = randomUUID();
+    const outcome = await requestEmergencyStop(data.robot_id, `WEB:${profile.username}`.slice(0, 80), commandId);
+    console.warn(`[ws/command] EMERGENCY_STOP ${commandId} ${data.robot_id} oleh ${profile.username} (${profile.role}): ${outcome}`);
+    return NextResponse.json({ accepted: outcome !== 'NOT_SENT' && outcome !== 'UNKNOWN', outcome,
+      robotId: data.robot_id, commandId });
   }
   if (profile.role.toUpperCase() !== 'OPERATOR') {
     return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 });

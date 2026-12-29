@@ -282,13 +282,14 @@ public class MapApi {
 
     @GetMapping("/maps/{id}/metadata")
     public Map<String, Object> metadata(@PathVariable UUID id) throws IOException {
-        var rows = db.queryForList("SELECT id, file_name, checksum, summary::text as summary_text, created_by, created_at, active FROM m_mapping_import WHERE id=? AND kind='ROS'", id);
+        var rows = db.queryForList("SELECT id, file_name, checksum, robot_map_id, summary::text as summary_text, created_by, created_at, active FROM m_mapping_import WHERE id=? AND kind='ROS'", id);
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Map not found");
         var row = rows.get(0);
         JsonNode summary = json.readTree(row.get("summary_text").toString());
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("id", row.get("id"));
         res.put("fileName", row.get("file_name"));
+        res.put("robotMapId", row.get("robot_map_id"));
         res.put("resolution", summary.path("resolution").asDouble(0.05));
         res.put("origin", summary.path("origin"));
         res.put("width", summary.path("width").asInt(0));

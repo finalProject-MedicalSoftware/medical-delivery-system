@@ -13,17 +13,17 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Siklus misi pengantaran untuk robot FISIK (ROBOT_MODE=real). Menggantikan SimulatedRobotService
- * di jalur manifest: satu manifest = satu perintah OP ke robot (tray_tasks berurutan), lalu
- * status misi digerakkan oleh uplink robot yang diteruskan gateway ke /internal/robot-events:
- *   ACK OP ENQUEUED -> EXECUTING + SIMRS IN_TRANSIT
- *   GOAL_COMPLETE n -> misi ke-n SUCCEEDED + SIMRS ARRIVED_AT_ROOM (serah-terima tetap oleh manusia)
- *                      + BRIEF ke tablet HMI (obat dari cache SIMRS + letak tray/kompartemen)
- * Pemetaan: GOAL_COMPLETE.sequence = manifest_sequence (robot menomori tray_tasks dari 1).
+ * Lifecycle misi fisik. Perubahan status dari controller mensyaratkan identitas perangkat,
+ * dispatch UUID, robot, peta, sesi dan urutan paket gateway yang sesuai. Gateway saat ini
+ * belum menyediakan provenance fisik tersebut. ACK rute dan tiba tidak membuktikan serah-terima.
  */
 @Service
 @ConditionalOnExpression("'${nevo.robot.mode:sim}' == 'real'")
@@ -61,23 +61,20 @@ public class RealMissionService {
 
     private final JdbcTemplate db;
     private final InternalPublisher publisher;
-    private final SimrsClientService simrs;
+    private final SimrsOutboundSyncService outbox;
+    private final TransactionTemplate transactions;
     private final int compartmentCount;
     private final int missionTimeoutMinutes;
     private final String homeBase;
-    private final ExecutorService simrsWriter = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "real-mission-simrs-writer");
-        t.setDaemon(true);
-        return t;
-    });
-
-    public RealMissionService(JdbcTemplate db, InternalPublisher publisher, SimrsClientService simrs,
+    public RealMissionService(JdbcTemplate db, InternalPublisher publisher, SimrsOutboundSyncService outbox,
+                              PlatformTransactionManager manager,
                               @Value("${nevo.robot.compartment-count:6}") int compartmentCount,
                               @Value("${nevo.robot.mission-timeout-minutes:60}") int missionTimeoutMinutes,
                               @Value("${nevo.robot.home-base:}") String homeBase) {
         this.db = db;
         this.publisher = publisher;
-        this.simrs = simrs;
+        this.outbox = outbox;
+        this.transactions = new TransactionTemplate(manager);
         this.compartmentCount = compartmentCount;
         this.missionTimeoutMinutes = missionTimeoutMinutes;
         this.homeBase = homeBase;
@@ -86,51 +83,102 @@ public class RealMissionService {
     public int getCompartmentCount() { return compartmentCount; }
 
     /** Robot harus terdaftar VERIFIED dan tidak sedang menjalankan misi lain. */
-    public void requireDispatchable(String robotId) {
-        List<String> reg = db.queryForList("SELECT registration_status FROM m_robot WHERE robot_id=?", String.class, robotId);
+    void requireDispatchable(String robotId) {
+        List<String> reg = db.queryForList("SELECT registration_status FROM m_robot WHERE robot_id=? FOR UPDATE", String.class, robotId);
         if (reg.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Robot tidak terdaftar");
         if (!"VERIFIED".equals(reg.get(0))) throw new ResponseStatusException(HttpStatus.CONFLICT, "Robot belum terverifikasi untuk operasi fisik");
-        // Misi macet (robot mati/restart) tidak boleh mengunci robot selamanya.
-        db.update("UPDATE t_mission SET status='UNKNOWN', updated_at=now() WHERE robot_id=? AND status IN " + ACTIVE +
-                " AND updated_at < now() - make_interval(mins => ?)", robotId, missionTimeoutMinutes);
-        Integer busy = db.queryForObject("SELECT count(*) FROM t_mission WHERE robot_id=? AND status IN " + ACTIVE, Integer.class, robotId);
+        Integer busy = db.queryForObject("SELECT count(*) FROM t_mission WHERE robot_id=? AND NOT simulated " +
+                "AND (status IN " + ACTIVE + " OR status='UNKNOWN')", Integer.class, robotId);
         if (busy != null && busy > 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Robot masih menjalankan misi sebelumnya");
     }
 
-    /** Permintaan obat yang sedang dibawa robot mana pun tidak boleh dikirim lagi sebelum perjalanannya selesai. */
-    void requireNotOnTheWay(List<Stop> stops) {
-        for (Stop s : stops) for (String code : s.allRequestCodes()) {
-            Integer running = db.queryForObject("SELECT count(*) FROM t_mission_delivery_request r JOIN t_mission m ON m.id=r.mission_id " +
-                    "WHERE r.request_code=? AND m.status IN " + ACTIVE, Integer.class, code);
-            if (running != null && running > 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Obat ini sedang diantar robot. Tunggu sampai tiba atau batalkan misinya.");
+    /** Buat misi tiap tujuan lalu kirim SATU perintah OP ke robot lewat gateway. */
+    public Map<String, Object> dispatchManifest(String robotId, List<Stop> stops, String userName, UUID manifestId,
+                                                UUID requestId, String fingerprint) {
+        UUID commandId = UUID.randomUUID();
+        List<Map<String, Object>> trayTasks = new ArrayList<>();
+        MissionPlanningService.DispatchOutcome prepared = Objects.requireNonNull(transactions.execute(tx -> {
+            if (requestId != null) {
+                db.query("SELECT pg_advisory_xact_lock(hashtext(?))", (rs, n) -> 0, requestId.toString());
+                if (!db.queryForList("SELECT id FROM t_scheduled_manifest WHERE request_id=?", requestId).isEmpty())
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "requestId terikat jadwal misi");
+                var replay = MissionPlanningService.existingRequest(db, requestId, fingerprint);
+                if (replay != null) return replay;
+                db.update("INSERT INTO t_manifest_request(request_id,payload_fingerprint,manifest_id,robot_id) VALUES (?,?,?,?)",
+                        requestId, fingerprint, manifestId, robotId);
+            }
+            requireDispatchable(robotId);
+            reserveRequests(stops);
+            return new MissionPlanningService.DispatchOutcome(manifestId,
+                    persistManifest(robotId, stops, userName, manifestId, commandId, trayTasks), false);
+        }));
+        if (prepared.replayed()) return replayManifest(prepared);
+        List<Map<String, Object>> missions = prepared.missions();
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("trayTasks", trayTasks);
+        Map<String, Object> home = parseHomeBase(homeBase);
+        if (home != null) params.put("homeBase", home);
+        try {
+            // Hold the robot dispatch lock while checking for an intervening cancellation.
+            transactions.executeWithoutResult(tx -> {
+                lockRobot(robotId);
+                Integer pending = db.queryForObject("SELECT count(*) FROM t_mission WHERE dispatch_command_id=? " +
+                        "AND status='BACKEND_ACCEPTED' AND EXISTS (SELECT 1 FROM m_mapping_import map " +
+                        "WHERE map.id=dispatch_map_id AND map.active=true AND map.kind='ROS')", Integer.class, commandId);
+                if (pending == null || pending != stops.size())
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Outcome manifest memerlukan rekonsiliasi");
+                publisher.publishCommandChecked(Map.of(
+                        "commandId", commandId, "robotId", robotId, "command", "CMD_DISPATCH_OP",
+                        "issuedBy", userName == null ? "" : userName, "params", params));
+            });
+            return Map.of("manifestId", manifestId, "status", "ACCEPTED", "missions", missions);
+        } catch (RuntimeException ex) {
+            transactions.executeWithoutResult(tx -> markUnknown(
+                    "robot_id=? AND dispatch_command_id=?", "GATEWAY",
+                    "Pengiriman rute tidak dapat dipastikan; rekonsiliasi diperlukan", robotId, commandId));
+            missions.forEach(mission -> mission.put("status", "UNKNOWN"));
+            return Map.of("manifestId", manifestId, "status", "RECONCILIATION_REQUIRED", "missions", missions);
         }
     }
 
-    record Prepared(List<UUID> ids, List<Map<String, Object>> missions, List<Map<String, Object>> trayTasks) { }
-
-    /** Buat misi tiap tujuan lalu kirim SATU perintah OP ke robot lewat gateway. */
-    public Map<String, Object> dispatchManifest(String robotId, List<Stop> stops, String userName, UUID manifestId) {
-        return sendManifest(robotId, prepareManifest(robotId, stops, userName, manifestId), userName, manifestId);
+    Map<String, Object> replayManifest(MissionPlanningService.DispatchOutcome previous) {
+        boolean needsReview = previous.missions().stream().anyMatch(m -> "UNKNOWN".equals(m.get("status")));
+        return Map.of("manifestId", previous.manifestId(), "status", needsReview ? "RECONCILIATION_REQUIRED" : "ACCEPTED",
+                "activationStatus", "ALREADY_ACCEPTED", "missions", previous.missions());
     }
 
-    /** Hanya menulis database; aman dijalankan di dalam transaksi. */
-    Prepared prepareManifest(String robotId, List<Stop> stops, String userName, UUID manifestId) {
+    private void reserveRequests(List<Stop> stops) {
+        List<String> codes = stops.stream().flatMap(stop -> stop.allRequestCodes().stream()).distinct().sorted().toList();
+        for (String code : codes) {
+            db.query("SELECT pg_advisory_xact_lock(hashtext(?))", (rs, n) -> 0, code);
+            Integer inUse = db.queryForObject("SELECT count(*) FROM t_mission m WHERE " +
+                    "(m.request_code=? OR EXISTS (SELECT 1 FROM t_mission_delivery_request r " +
+                    "WHERE r.mission_id=m.id AND r.request_code=?)) AND m.status NOT IN ('FAILED','CANCELLED')",
+                    Integer.class, code, code);
+            if (inUse != null && inUse > 0)
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Request SIMRS sudah terkait workflow aktif");
+        }
+    }
+
+    private List<Map<String, Object>> persistManifest(String robotId, List<Stop> stops, String userName, UUID manifestId,
+                                                 UUID commandId, List<Map<String, Object>> trayTasks) {
         List<Map<String, Object>> missions = new ArrayList<>();
-        List<Map<String, Object>> trayTasks = new ArrayList<>();
-        List<UUID> ids = new ArrayList<>();
         for (int i = 0; i < stops.size(); i++) {
             Stop s = stops.get(i);
-            Map<String, Object> wp = db.queryForList("SELECT name, x, y, yaw FROM m_waypoint WHERE id=?", s.waypointId())
-                    .stream().findFirst().orElseThrow(() -> new IllegalArgumentException("Waypoint tidak ditemukan"));
+            Map<String, Object> wp = db.queryForList(
+                    "SELECT w.name,w.x,w.y,w.yaw,w.map_id FROM m_waypoint w JOIN m_mapping_import map " +
+                    "ON map.id=w.map_id AND map.kind='ROS' AND map.active=true " +
+                    "WHERE w.id=? AND w.enabled=true AND w.room_code=? AND w.bed_id=? FOR SHARE OF w,map",
+                    s.waypointId(), s.roomCode(), s.bedId()).stream().findFirst().orElseThrow(() ->
+                    new ResponseStatusException(HttpStatus.CONFLICT, "Waypoint kasur pada peta aktif berubah"));
             UUID missionId = UUID.randomUUID();
-            ids.add(missionId);
-            db.update("INSERT INTO t_mission(id, robot_id, waypoint_id, room_code, created_by, status, request_code, simulated, manifest_id, manifest_sequence, patient_mrn, bed_id, placement_updated_at, mission_source, created_at, updated_at) " +
-                            "VALUES (?, ?, ?, ?, ?, 'SUBMITTED', ?, false, ?, ?, ?, ?, ?, ?, now(), now())",
+            db.update("INSERT INTO t_mission(id, robot_id, waypoint_id, room_code, created_by, status, request_code, simulated, manifest_id, manifest_sequence, patient_mrn, bed_id, placement_updated_at, mission_source, dispatch_command_id, dispatch_map_id, created_at, updated_at) " +
+                            "VALUES (?, ?, ?, ?, ?, 'SUBMITTED', ?, false, ?, ?, ?, ?, ?, ?, ?, ?, now(), now())",
                     missionId, robotId, s.waypointId(), s.roomCode(), userName, s.requestCode(), manifestId, i + 1, s.patientMrn(), s.bedId(),
-                    s.placementUpdatedAt() == null ? null : java.sql.Timestamp.from(s.placementUpdatedAt()), s.source());
-            event(missionId, "SUBMITTED", "OPERATOR", "Diajukan oleh " + userName);
+                    s.placementUpdatedAt() == null ? null : java.sql.Timestamp.from(s.placementUpdatedAt()), s.source(), commandId, wp.get("map_id"));
+            event(missionId, "SUBMITTED", "PERAWAT", "Manifest diserahkan ke backend oleh " + userName);
             db.update("UPDATE t_mission SET status='BACKEND_ACCEPTED', updated_at=now() WHERE id=?", missionId);
-            event(missionId, "BACKEND_ACCEPTED", "BACKEND", "Data pasien dan tujuan sudah diperiksa");
+            event(missionId, "BACKEND_ACCEPTED", "BACKEND", "Manifest divalidasi; menunggu robot fisik " + robotId);
             if (s.patientMrn() != null) {
                 for (String code : s.allRequestCodes()) {
                     db.update("INSERT INTO t_mission_delivery_request(mission_id,request_code,patient_mrn) VALUES (?,?,?) ON CONFLICT DO NOTHING",
@@ -162,69 +210,51 @@ public class RealMissionService {
             m.put("simulated", false);
             missions.add(m);
         }
-        return new Prepared(ids, missions, trayTasks);
+
+        return missions;
     }
 
-    Map<String, Object> sendManifest(String robotId, Prepared prepared, String userName, UUID manifestId) {
-        List<UUID> ids = prepared.ids();
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("trayTasks", prepared.trayTasks());
-        Map<String, Object> home = parseHomeBase(homeBase);
-        if (home != null) params.put("homeBase", home);
-        try {
-            publisher.publishCommandChecked(Map.of(
-                    "commandId", UUID.randomUUID(), "robotId", robotId, "command", "CMD_DISPATCH_OP",
-                    "issuedBy", userName == null ? "" : userName, "params", params));
-        } catch (ResponseStatusException e) {
-            for (UUID id : ids) {
-                db.update("UPDATE t_mission SET status='FAILED', updated_at=now() WHERE id=?", id);
-                event(id, "FAILED", "GATEWAY", "Perintah tidak sampai ke robot: " + e.getReason());
-            }
-            throw e;
-        }
-        for (UUID id : ids) event(id, "BACKEND_ACCEPTED", "GATEWAY", "Perintah dikirim ke robot " + label(robotId));
-        return Map.of("manifestId", manifestId, "status", "ACCEPTED", "missions", prepared.missions());
-    }
-
-    /** Uplink robot (diteruskan gateway). Idempotent: hanya transisi dari status yang sesuai yang diproses. */
+    @Transactional
     public void onRobotEvent(String code, Map<String, Object> data) {
-        if (code == null || data == null) return;
+        if ("HMI_ATTENTION".equals(code) && data != null) {
+            String robotId = Objects.toString(data.get("robot_id"), "");
+            // The gateway emits this advisory for a paired tablet. Robot uplink always
+            // carries gatewayReceivedAt and cannot supply this advisory.
+            if (!robotId.isBlank() && "HMI".equals(data.get("source")) && !data.containsKey("gatewayReceivedAt")
+                    && Boolean.TRUE.equals(data.get("active")) && data.get("sequence") instanceof Number sequence)
+                attention(robotId, sequence.intValue(), Objects.toString(data.get("reason"), ""));
+            return;
+        }
+        if (code == null || data == null || !Boolean.TRUE.equals(data.get("device_authenticated"))
+                || !"FRESH".equals(data.get("freshness"))) return;
         String robotId = Objects.toString(data.get("robot_id"), "");
-        if (robotId.isBlank()) return;
-        switch (code) {
-            case "ACK" -> {
-                if (!"OP".equals(data.get("command_id"))) return;
-                String status = Objects.toString(data.get("status"), "");
-                if ("ENQUEUED".equals(status)) started(robotId);
-                else if ("REJECTED".equals(status) || "IGNORED".equals(status)) failPending(robotId, "Robot menolak OP (" + status + ")");
+        String epoch = Objects.toString(data.get("sessionEpoch"), "");
+        if (robotId.isBlank() || epoch.isBlank() || epoch.length() > 128
+                || !(data.get("gatewayReceiveSequence") instanceof Number packet) || packet.longValue() < 1) return;
+        UUID commandId;
+        try {
+            commandId = UUID.fromString(Objects.toString(data.get("dispatch_command_id"), ""));
+            Instant received = Instant.parse(Objects.toString(data.get("gatewayReceivedAt"), ""));
+            Instant now = Instant.now();
+            if (received.isBefore(now.minusSeconds(30)) || received.isAfter(now.plusSeconds(5))) return;
+        } catch (IllegalArgumentException | java.time.format.DateTimeParseException invalid) { return; }
+
+        Object rawMapId = data.get("map_id");
+        if (!(rawMapId instanceof Number mapId) || mapId.intValue() < 1 || mapId.doubleValue() != mapId.intValue()) return;
+        lockRobot(robotId);
+        if ("ACK".equals(code) && "OP".equals(data.get("command_id"))) {
+            if ("ENQUEUED".equals(data.get("status"))) {
+                started(robotId, commandId, epoch, packet.longValue(), mapId.intValue());
+            } else if ("REJECTED".equals(data.get("status"))) {
+                for (UUID id : db.queryForList("UPDATE t_mission SET status='FAILED',updated_at=now() " +
+                        "WHERE robot_id=? AND NOT simulated AND dispatch_command_id=? AND status='BACKEND_ACCEPTED' AND EXISTS (SELECT 1 FROM m_mapping_import map WHERE map.id=dispatch_map_id AND map.robot_map_id=?) RETURNING id",
+                        UUID.class, robotId, commandId, mapId.intValue())) event(id, "FAILED", "ROBOT", "Controller menolak rute");
             }
-            case "GOAL_COMPLETE" -> {
-                Object seq = data.get("sequence");
-                if (seq instanceof Number n && n.intValue() >= 1) {
-                    if (!turnAtDestination) arrived(robotId, n.intValue());
-                    else if (n.intValue() % 2 == 1) arrived(robotId, (n.intValue() + 1) / 2);
-                    else log.info("GOAL_COMPLETE seq={} robot={}: selesai berputar", n, robotId); // bukan pengantaran baru
-                }
-            }
-            case "ERROR" -> {
-                String msg = Objects.toString(data.get("error_message"), "");
-                if (msg.startsWith("OP rejected")) failPending(robotId, "Robot menolak OP: " + msg);
-                else note(robotId, "Robot melaporkan error " + data.get("error_code") + ": " + msg);
-            }
-            case "ROBOT_STUCK" -> note(robotId, "Robot tersangkut: " + data.get("reason"));
-            case "PICKUP_CONFIRM" -> {
-                Object seq = data.get("sequence");
-                // Mode putar: seq ganjil hanya menyuruh robot berputar, bukan bukti obat diambil.
-                if (seq instanceof Number n && (!turnAtDestination || n.intValue() % 2 == 0))
-                    pickup(robotId, turnAtDestination ? n.intValue() / 2 : n.intValue(),
-                            !Boolean.FALSE.equals(data.get("collected")), Objects.toString(data.get("method"), "UNKNOWN"));
-            }
-            case "HMI_ATTENTION" -> {
-                // Nomor manifest (BRIEF.sequence), bukan nomor goal robot: jangan dibagi dua pada mode putar.
-                if (Boolean.TRUE.equals(data.get("active")) && data.get("sequence") instanceof Number n)
-                    attention(robotId, n.intValue(), Objects.toString(data.get("reason"), ""));
-            }
-            default -> { }
+        } else if ("GOAL_COMPLETE".equals(code) && data.get("sequence") instanceof Number sequence
+                && sequence.intValue() > 0 && sequence.doubleValue() == sequence.intValue()) {
+            int goal = sequence.intValue();
+            if (!turnAtDestination || goal % 2 == 1)
+                arrived(robotId, commandId, epoch, packet.longValue(), mapId.intValue(), turnAtDestination ? goal / 2 + 1 : goal);
         }
     }
 
@@ -232,8 +262,7 @@ public class RealMissionService {
     private void attention(String robotId, int sequence, String reason) {
         String message = switch (reason) {
             case "PICKUP_TIMEOUT" -> "Perlu tindak lanjut: obat belum diambil sampai batas waktu; robot tetap menunggu perawat";
-            case "IDENTITY_BLOCKED" -> "Perlu tindak lanjut: gelang pasien tidak cocok; perawat diminta datang ke robot";
-            case "NURSE_REQUEST" -> "Pasien memanggil perawat dari tablet robot";
+            case "IDENTITY_BLOCKED" -> "Perlu tindak lanjut: gelang pasien tidak cocok; robot tetap menunggu perawat";
             default -> null;
         };
         if (message == null) return;
@@ -245,58 +274,80 @@ public class RealMissionService {
         broadcast(rows.get(0), "SUCCEEDED", message);
     }
 
-    /** Operator membatalkan: semua misi aktif robot jadi CANCELLED dan SIMRS diberi tahu. */
-    public void cancelActive(String robotId, String userName) {
-        for (Map<String, Object> m : activeMissions(robotId, ACTIVE)) {
-            UUID id = (UUID) m.get("id");
-            db.update("UPDATE t_mission SET status='CANCELLED', updated_at=now() WHERE id=?", id);
-            event(id, "CANCELLED", "OPERATOR", "Misi dibatalkan oleh " + userName);
-            broadcast(m, "CANCELLED", "Misi dibatalkan oleh operator");
-            postSimrs(id, (String) m.get("request_code"), "CANCELLED", "Misi pengantaran dibatalkan oleh operator " + userName, null);
-        }
+    private void lockRobot(String robotId) {
+        db.queryForList("SELECT robot_id FROM m_robot WHERE robot_id=? FOR UPDATE", String.class, robotId);
     }
 
-    /**
-     * Perawat membatalkan misi aktif (mode real). Mengembalikan robot_id; null bila misi tidak ada/tidak aktif.
-     * Robot mengosongkan seluruh antrean saat INTERRUPT_CONFIRM, jadi tujuan lain dalam manifest yang sama ikut dibatalkan;
-     * bila tidak, sisanya menggantung EXECUTING dan mengunci robot sampai batas waktu.
-     */
+    @Transactional
     public String cancelMission(UUID missionId, String userName) {
-        List<Map<String, Object>> rows = db.queryForList(
-                "SELECT id, robot_id, request_code, room_code, manifest_id FROM t_mission WHERE id=? AND status IN " + ACTIVE, missionId);
-        if (rows.isEmpty()) return null;
-        Map<String, Object> m = rows.get(0);
-        if (!cancelOne(m, userName)) return null;
-        if (m.get("manifest_id") != null) {
-            for (Map<String, Object> sibling : db.queryForList(
-                    "SELECT id, robot_id, request_code, room_code FROM t_mission WHERE manifest_id=? AND status IN " + ACTIVE +
-                            " ORDER BY manifest_sequence", m.get("manifest_id"))) cancelOne(sibling, userName);
-        }
-        return (String) m.get("robot_id");
+        List<String> robots = db.queryForList(
+                "SELECT robot_id FROM t_mission WHERE id=? AND NOT simulated AND (status IN " + ACTIVE + " OR status='UNKNOWN')",
+                String.class, missionId);
+        if (robots.isEmpty()) return null;
+        String robotId = robots.get(0);
+        lockRobot(robotId);
+        Integer pending = db.queryForObject("SELECT count(*) FROM t_mission WHERE id=? AND NOT simulated " +
+                "AND (status IN " + ACTIVE + " OR status='UNKNOWN')", Integer.class, missionId);
+        if (pending == null || pending == 0) return null;
+        markUnknown("robot_id=?", "PERAWAT",
+                "Pembatalan rute diminta oleh " + userName + "; hasil controller belum terverifikasi", robotId);
+        return robotId;
     }
 
-    private boolean cancelOne(Map<String, Object> m, String userName) {
-        UUID id = (UUID) m.get("id");
-        if (db.update("UPDATE t_mission SET status='CANCELLED', updated_at=now() WHERE id=? AND status IN " + ACTIVE, id) == 0) return false;
-        event(id, "CANCELLED", "OPERATOR", "Misi dibatalkan oleh " + userName);
-        broadcast(m, "CANCELLED", "Misi dibatalkan oleh perawat");
-        postSimrs(id, (String) m.get("request_code"), "CANCELLED", "Misi pengantaran dibatalkan oleh " + userName, null);
-        return true;
+    @Transactional
+    public void onEmergencyStopRequest(Map<String, Object> data) {
+        String robotId = Objects.toString(data.get("robotId"), "");
+        String commandId = Objects.toString(data.get("commandId"), "");
+        if (robotId.isBlank() || !commandId.matches("[A-Za-z0-9._:-]{1,100}")) return;
+        Instant requestedAt;
+        try { requestedAt = Instant.parse(Objects.toString(data.get("requestedAt"), "")); }
+        catch (java.time.format.DateTimeParseException invalid) { return; }
+        Instant now = Instant.now();
+        if (requestedAt.isBefore(now.minusSeconds(30)) || requestedAt.isAfter(now.plusSeconds(5))) return;
+        lockRobot(robotId);
+        markUnknown("robot_id=? AND created_at<=?", "GATEWAY",
+                "Stop " + commandId + " diminta; hentian fisik dan outcome misi belum terverifikasi",
+                robotId, java.sql.Timestamp.from(requestedAt));
     }
 
-    private void started(String robotId) {
-        for (Map<String, Object> m : activeMissions(robotId, "('BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED')")) {
-            UUID id = (UUID) m.get("id");
-            db.update("UPDATE t_mission SET status='ROBOT_ACKNOWLEDGED', updated_at=now() WHERE id=? AND status='BACKEND_ACCEPTED'", id);
-            event(id, "ROBOT_ACKNOWLEDGED", "ROBOT", "Robot " + label(robotId) + " menerima rute");
-            db.update("UPDATE t_mission SET status='EXECUTING', updated_at=now() WHERE id=?", id);
-            event(id, "EXECUTING", "ROBOT", "Robot memulai navigasi");
-            broadcast(m, "EXECUTING", "Robot memulai perjalanan");
-            // SIMRS menolak IN_TRANSIT dari DELIVERY_REQUESTED; kalau sudah PENDING_INTEGRATION, 422 pertama ini tidak berdampak.
-            postSimrs(id, (String) m.get("request_code"), "PENDING_INTEGRATION", "Robot " + label(robotId) + " mengambil permintaan pengantaran", null);
-            postSimrs(id, (String) m.get("request_code"), "IN_TRANSIT", "Robot " + label(robotId) + " dalam perjalanan ke ruang " + m.get("room_code"), null);
+    @Scheduled(fixedDelay = 30000)
+    @Transactional
+    public void reconcileStaleMissions() {
+        markUnknown("updated_at < now() - make_interval(mins => ?)", "RECONCILIATION",
+                "Batas waktu bukti controller terlampaui; verifikasi lapangan diperlukan",
+                Math.max(1, missionTimeoutMinutes));
+    }
+
+    private void markUnknown(String filter, String source, String message, Object... args) {
+        for (UUID id : db.queryForList("UPDATE t_mission SET status='UNKNOWN',updated_at=now() " +
+                "WHERE NOT simulated AND status IN " + ACTIVE + " AND " + filter + " RETURNING id",
+                UUID.class, args)) event(id, "UNKNOWN", source, message);
+    }
+
+    private void started(String robotId, UUID commandId, String epoch, long packet, int robotMapId) {
+        List<Map<String, Object>> updated = db.queryForList(
+                "UPDATE t_mission SET status='EXECUTING',controller_session_epoch=?,controller_sequence=?,updated_at=now() " +
+                "WHERE robot_id=? AND NOT simulated AND dispatch_command_id=? AND status='BACKEND_ACCEPTED' " +
+                "AND EXISTS (SELECT 1 FROM m_mapping_import map WHERE map.id=dispatch_map_id AND map.active=true " +
+                "AND map.kind='ROS' AND map.robot_map_id=?) RETURNING id,request_code,room_code",
+                epoch, packet, robotId, commandId, robotMapId);
+        for (Map<String, Object> mission : updated) {
+            UUID id = (UUID) mission.get("id");
+            event(id, "ROBOT_ACKNOWLEDGED", "ROBOT", "Controller menerima rute robot " + label(robotId));
+            event(id, "EXECUTING", "ROBOT", "Rute diterima untuk eksekusi");
+            outbox.enqueueMission(id, "PENDING_INTEGRATION", "Manifest diterima controller", null);
+            outbox.enqueueMission(id, "IN_TRANSIT", "Rute diterima untuk eksekusi", null);
         }
-        publishRoute(robotId);
+        if (!updated.isEmpty()) afterCommit(() -> {
+            updated.forEach(m -> broadcast(m, "EXECUTING", "Rute diterima untuk eksekusi"));
+            publishRoute(robotId);
+        });
+    }
+
+    private static void afterCommit(Runnable work) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { work.run(); }
+        });
     }
 
     /**
@@ -320,20 +371,28 @@ public class RealMissionService {
         }
     }
 
-    private void arrived(String robotId, int sequence) {
+    private void arrived(String robotId, UUID commandId, String epoch, long packet, int robotMapId, int sequence) {
         List<Map<String, Object>> rows = db.queryForList(
-                "SELECT m.id, m.request_code, m.room_code, (SELECT dc.compartment_no FROM t_delivery_compartment dc WHERE dc.mission_id=m.id ORDER BY dc.compartment_no LIMIT 1) AS compartment_no " +
-                        "FROM t_mission m WHERE m.robot_id=? AND m.status='EXECUTING' AND m.manifest_sequence=? ORDER BY m.created_at DESC LIMIT 1", robotId, sequence);
-        if (rows.isEmpty()) { log.info("GOAL_COMPLETE seq={} robot={} tanpa misi EXECUTING; diabaikan", sequence, robotId); return; }
+                "UPDATE t_mission m SET status='SUCCEEDED',controller_sequence=?,updated_at=now() " +
+                "WHERE m.robot_id=? AND NOT m.simulated AND m.dispatch_command_id=? AND m.controller_session_epoch=? " +
+                "AND m.status='EXECUTING' AND m.manifest_sequence=? AND m.controller_sequence<? " +
+                "AND EXISTS (SELECT 1 FROM m_mapping_import map WHERE map.id=m.dispatch_map_id AND map.active=true AND map.kind='ROS' AND map.robot_map_id=?) " +
+                "AND NOT EXISTS (SELECT 1 FROM t_mission prior WHERE prior.dispatch_command_id=m.dispatch_command_id " +
+                "AND prior.manifest_sequence<m.manifest_sequence AND (prior.status<>'SUCCEEDED' OR prior.controller_sequence>=?)) " +
+                "RETURNING m.id,m.request_code,m.room_code,(SELECT dc.compartment_no FROM t_delivery_compartment dc " +
+                "WHERE dc.mission_id=m.id ORDER BY dc.compartment_no LIMIT 1) AS compartment_no",
+                packet, robotId, commandId, epoch, sequence, packet, robotMapId, packet);
+        if (rows.isEmpty()) return;
         Map<String, Object> m = rows.get(0);
         UUID id = (UUID) m.get("id");
-        if (db.update("UPDATE t_mission SET status='SUCCEEDED', updated_at=now() WHERE id=? AND status='EXECUTING'", id) == 0) return;
-        event(id, "SUCCEEDED", "ROBOT", "Robot tiba di tujuan; menunggu serah-terima oleh manusia");
-        broadcast(m, "SUCCEEDED", "Robot berhasil tiba di lokasi tujuan");
+        event(id, "SUCCEEDED", "ROBOT", "Controller melaporkan tiba di tujuan; serah-terima belum dikonfirmasi");
         Integer compartment = m.get("compartment_no") instanceof Number n ? n.intValue() : null;
-        postSimrs(id, (String) m.get("request_code"), "ARRIVED_AT_ROOM", "Robot " + label(robotId) + " tiba di ruang " + m.get("room_code") + "; serah-terima oleh manusia.", compartment);
-        publishBrief(robotId, sequence, id, (String) m.get("request_code"), compartment);
-        publishRoute(robotId);
+        outbox.enqueueMission(id, "ARRIVED_AT_ROOM", "Controller melaporkan tiba di tujuan", compartment);
+        afterCommit(() -> {
+            broadcast(m, "SUCCEEDED", "Robot tiba di tujuan");
+            publishBrief(robotId, sequence, id, (String) m.get("request_code"), compartment);
+            publishRoute(robotId);
+        });
     }
 
     /**
@@ -359,7 +418,6 @@ public class RealMissionService {
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("robot_id", robotId);
             data.put("sequence", sequence);
-            data.put("missionId", missionId.toString()); // kunci laporan dan pemulihan tablet; sequence berulang antar misi
             data.put("items", items);
             if (turnAtDestination) data.put("rotateSequence", sequence * 2);
             if (hmi != null && hmi.path("patient").isObject()) data.put("patient", JSON.convertValue(hmi.path("patient"), Map.class));
@@ -374,61 +432,11 @@ public class RealMissionService {
         }
     }
 
-    /** Metode serah obat di tablet (medical-hmi present/report.ts HandOverMethod). */
-    private static final java.util.Set<String> HAND_OVER_METHODS = java.util.Set.of("NURSE_MANUAL", "WRISTBAND_RESCAN");
-
     /** Nama robot untuk catatan yang dibaca petugas. SIMRS membaca satu kata setelah "Robot", jadi nama berspasi memakai ID. */
     private String label(String robotId) {
         List<String> names = db.queryForList("SELECT name FROM m_robot WHERE robot_id=?", String.class, robotId);
         String name = names.isEmpty() ? null : names.get(0);
         return name != null && name.matches("\\S+") ? name : robotId;
-    }
-
-    /** Hasil pengambilan di tujuan: dikonfirmasi di tablet -> TABLET_CONFIRMED; collected=false -> NOT_COLLECTED. */
-    private void pickup(String robotId, int sequence, boolean collected, String method) {
-        List<Map<String, Object>> rows = db.queryForList(
-                "SELECT m.id, m.request_code, m.room_code FROM t_mission m WHERE m.robot_id=? AND m.status='SUCCEEDED' AND m.manifest_sequence=? ORDER BY m.updated_at DESC LIMIT 1",
-                robotId, sequence);
-        if (rows.isEmpty()) { log.info("PICKUP_CONFIRM seq={} robot={} tanpa misi SUCCEEDED; diabaikan", sequence, robotId); return; }
-        Map<String, Object> m = rows.get(0);
-        UUID id = (UUID) m.get("id");
-        if (collected) {
-            event(id, "SUCCEEDED", "ROBOT", switch (method) {
-                case "NURSE_MANUAL" -> "Obat diambil, dikonfirmasi di tablet (tombol perawat)";
-                case "WRISTBAND_RESCAN" -> "Obat diambil, dikonfirmasi di tablet (pindai gelang ulang)";
-                default -> "Robot diminta lanjut tanpa konfirmasi pengambilan obat (" + method + ")";
-            });
-            // Hanya tindakan manusia di tablet; perintah teknis (mis. ROTATE_ADVANCE) bukan bukti pengambilan.
-            if (HAND_OVER_METHODS.contains(method)) {
-                broadcast(m, "SUCCEEDED", "Pengambilan obat dikonfirmasi di tablet");
-                postSimrs(id, (String) m.get("request_code"), "TABLET_CONFIRMED", "Pengambilan obat dikonfirmasi di tablet robot, ruang " + m.get("room_code") + ".", null);
-            }
-            return;
-        }
-        event(id, "SUCCEEDED", "ROBOT", "Obat tidak diambil, " + switch (method) {
-            case "NURSE_SKIP" -> "dilewati perawat di tablet";
-            case "AUTO_NO_RESPONSE" -> "tidak ada tanggapan di tablet";
-            default -> method;
-        } + "; robot membawa obat kembali");
-        broadcast(m, "SUCCEEDED", "Obat tidak diambil; perawat diberi tahu");
-        postSimrs(id, (String) m.get("request_code"), "NOT_COLLECTED", "Obat tidak diambil di ruang " + m.get("room_code") + "; robot membawa obat kembali.", null);
-    }
-
-    private void failPending(String robotId, String reason) {
-        for (Map<String, Object> m : activeMissions(robotId, "('BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED')")) {
-            UUID id = (UUID) m.get("id");
-            db.update("UPDATE t_mission SET status='FAILED', updated_at=now() WHERE id=?", id);
-            event(id, "FAILED", "ROBOT", reason);
-            broadcast(m, "FAILED", reason);
-        }
-    }
-
-    private void note(String robotId, String message) {
-        for (Map<String, Object> m : activeMissions(robotId, "('EXECUTING')")) event((UUID) m.get("id"), "EXECUTING", "ROBOT", message);
-    }
-
-    private List<Map<String, Object>> activeMissions(String robotId, String statusList) {
-        return db.queryForList("SELECT id, request_code, room_code FROM t_mission WHERE robot_id=? AND status IN " + statusList + " ORDER BY manifest_sequence NULLS LAST, created_at", robotId);
     }
 
     private void event(UUID missionId, String status, String source, String message) {
@@ -449,29 +457,6 @@ public class RealMissionService {
                 "simulated", false, "requestCode", rc, "wardCode", ward));
     }
 
-    /** Satu kompartemen boleh berisi beberapa permintaan obat; semuanya harus tercatat di SIMRS, bukan hanya yang pertama. */
-    private void postSimrs(UUID missionId, String requestCode, String toStatus, String note, Integer compartmentNo) {
-        if (!simrs.isWriteLive()) return;
-        List<String> others = db.queryForList("SELECT request_code FROM t_mission_delivery_request WHERE mission_id=? ORDER BY request_code",
-                String.class, missionId);
-        String key = "m:" + missionId.toString().replace("-", "") + ":" + toStatus;
-        postOne(requestCode, toStatus, note, compartmentNo, key);
-        int n = 1;
-        for (String code : others) if (!code.equals(requestCode)) postOne(code, toStatus, note, compartmentNo, key + ":" + ++n);
-    }
-
-    private void postOne(String requestCode, String toStatus, String note, Integer compartmentNo, String key) {
-        if (requestCode == null || requestCode.isBlank()) return;
-        simrsWriter.submit(() -> {
-            try {
-                Map<String, Object> r = simrs.postDeliveryStatus(requestCode, toStatus, note, compartmentNo, key);
-                log.info("POST delivery-status {} requestCode={} -> {}", toStatus, requestCode, r.get("httpStatus"));
-            } catch (Exception ex) {
-                log.warn("Push status SIMRS ({}) gagal: {}", toStatus, ex.getClass().getSimpleName());
-            }
-        });
-    }
-
     /** "x,y,yaw" (meter,meter,radian) -> peta; kosong/rusak -> null (robot tidak diperintah pulang otomatis). */
     /** robotId -> {waktu mulai (ms), jumlah percobaan}; lihat armHomeRelease. */
     private final java.util.concurrent.ConcurrentHashMap<String, long[]> homeRelease = new java.util.concurrent.ConcurrentHashMap<>();
@@ -489,7 +474,7 @@ public class RealMissionService {
             String robotId = e.getKey();
             long[] st = e.getValue();
             Integer newer = db.queryForObject("SELECT count(*) FROM t_mission WHERE robot_id=? AND (status IN " + ACTIVE +
-                    " OR created_at > to_timestamp(?/1000.0))", Integer.class, robotId, st[0]);
+                    " OR (status='UNKNOWN' AND NOT simulated) OR created_at > to_timestamp(?/1000.0))", Integer.class, robotId, st[0]);
             if ((newer != null && newer > 0) || ++st[1] > 40) { homeRelease.remove(robotId); continue; }
             try {
                 publisher.publishCommandChecked(Map.of("commandId", UUID.randomUUID(), "robotId", robotId, "command", "CMD_PICKUP_CONFIRM",

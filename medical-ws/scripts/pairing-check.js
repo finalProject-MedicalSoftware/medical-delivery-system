@@ -105,11 +105,11 @@ const ok = (label) => { passed += 1; console.log(`  ✓ ${label}`); };
   const file = fs.readFileSync(process.env.DEVICES_FILE, 'utf8');
   assert.ok(!file.includes(tokenA), 'token mentah tidak boleh tersimpan');
   assert.match(JSON.parse(file).devices.TFUI5.token_sha256, /^[0-9a-f]{64}$/);
-  assert.strictEqual((fs.statSync(process.env.DEVICES_FILE).mode & 0o777), 0o600);
+  if (process.platform !== 'win32') assert.strictEqual((fs.statSync(process.env.DEVICES_FILE).mode & 0o777), 0o600);
   const list = (await http_('GET', '/internal/pairing', undefined, admin)).body.devices;
   assert.strictEqual(list.length, 1);
   assert.ok(!('token_sha256' in list[0]));
-  ok('DEVICES_FILE hanya hash sha256 (mode 0600); GET daftar tanpa hash');
+  ok('DEVICES_FILE hanya hash sha256; GET daftar tanpa hash' + (process.platform === 'win32' ? ' (mode POSIX tidak berlaku)' : ' (mode 0600)'));
 
   // 4) SI token perangkat
   P.send('SI', { type: 'UI', ui_id: 'TFUI5', instance_id: INST_B, device_token: tokenA });

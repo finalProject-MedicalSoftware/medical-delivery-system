@@ -16,6 +16,7 @@ export interface MapMetadata {
   width?: number;
   height?: number;
   frameId: string;
+  robotMapId?: number;
   previewUrl: string;
   active: boolean;
   createdAt?: string;
@@ -47,7 +48,7 @@ interface MapViewerProps {
   waypoints: WaypointItem[];
   selectedWaypointId: string | null;
   onSelectWaypoint: (wp: WaypointItem | null) => void;
-  onPickCoordinate: (x: number, y: number) => void;
+  onPickCoordinate?: (x: number, y: number) => void;
   robotPose?: { x: number; y: number; yaw: number } | null;
 }
 
@@ -548,7 +549,7 @@ export default function MapViewer({
         } else {
           // Clicked on empty space: populate coordinates for new/edit waypoint
           const { rosX, rosY } = canvasToRosCoords(clickX, clickY);
-          onPickCoordinate(Number(rosX.toFixed(3)), Number(rosY.toFixed(3)));
+          onPickCoordinate?.(Number(rosX.toFixed(3)), Number(rosY.toFixed(3)));
         }
       }
     }
@@ -624,7 +625,7 @@ export default function MapViewer({
       {/* Top Right Badges */}
       <div className="absolute bottom-20 right-3 left-3 z-10 flex flex-wrap justify-end items-center gap-2 pointer-events-none">
         <span className={`text-xs px-2.5 py-1 rounded-full font-medium flex items-center gap-1 backdrop-blur-md border ${telemetry.simulated ? 'bg-warning/10 text-warning border-warning/30' : 'bg-success/15 text-success border-success/30'}`}>
-          <Compass size={13} /> {telemetry.simulated ? dict.common.simulated : dict.common.live}
+          <Compass size={13} /> {telemetry.simulated ? dict.common.simulated : robotPose ? dict.common.live : dict.common.unknown}
         </span>
         {isDummyMap(meta) ? (
           <span className="bg-warning/10 text-warning border border-warning/30 text-xs px-2.5 py-1 rounded-full font-semibold flex items-center gap-1 backdrop-blur-md">

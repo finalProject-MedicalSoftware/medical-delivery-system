@@ -94,8 +94,7 @@ export default function OperatorDashboard({ picker }: { picker: ReactNode }) {
 
   const robot = robots.find(({ robotId }) => robotId === selectedRobotId);
   const frame = robotFrames.find(({ robot_id }) => robot_id === selectedRobotId);
-  const connection = frame?.online === true ? 'ONLINE' : frame?.online === false ? 'OFFLINE' :
-    backendConnected && !robot?.simulated ? robot?.connectionStatus : undefined;
+  const connection = frame?.online === true ? 'ONLINE' : frame?.online === false ? 'OFFLINE' : undefined;
   const selectedMissions = (missions ?? []).filter(m => selectedRobotId && m.robotId === selectedRobotId && m.missionSource !== 'RETURN_HOME');
   const active = selectedMissions.find(m => m.status === 'EXECUTING') ?? selectedMissions.find(m => ACTIVE.has(m.status));
   const navigating = active?.status === 'EXECUTING';
@@ -105,6 +104,7 @@ export default function OperatorDashboard({ picker }: { picker: ReactNode }) {
   const alerts = [
     ...(connection === 'OFFLINE' ? [t('Robot terputus dari gateway', 'Robot disconnected from the gateway')] : []),
     ...(connection === 'ONLINE' && (frame?.status === 'ERROR' || frame?.status === 'FAILED') ? [t('Robot melaporkan gangguan', 'Robot reported a fault')] : []),
+    ...(selectedMissions.some(m => m.status === 'UNKNOWN') ? [t('Misi perlu rekonsiliasi', 'Mission needs reconciliation')] : []),
     ...(active?.status === 'BACKEND_ACCEPTED' ? [t('Perintah misi menunggu konfirmasi robot', 'Mission command awaiting robot acknowledgement')] : []),
     ...(selectedMissions.some(m => m.approvalConflict && ACTIVE.has(m.status)) ? [t('Persetujuan obat perlu ditinjau Perawat', 'Medication approval needs nurse review')] : []),
   ];
@@ -136,7 +136,7 @@ export default function OperatorDashboard({ picker }: { picker: ReactNode }) {
       <section className="operator-section">
         <h2><AlertTriangle />{t('Perlu perhatian', 'Needs attention')}</h2>
         {alerts.length ? <ul className="operator-alerts">{alerts.map(alert => <li key={alert}>{alert}</li>)}</ul>
-          : <p>{!selectedRobotId ? t('Pilih robot untuk melihat kondisi.', 'Select a robot to view its status.') : connection == null || connection === 'UNKNOWN' ? t('Status gateway belum tersedia.', 'Gateway status is unavailable.') : t('Tidak ada peringatan dari data yang tersedia.', 'No alerts in the available data.')}</p>}
+          : <p>{!selectedRobotId ? t('Pilih robot untuk melihat kondisi.', 'Select a robot to view its status.') : connection == null ? t('Status gateway belum tersedia.', 'Gateway status is unavailable.') : t('Tidak ada peringatan dari data yang tersedia.', 'No alerts in the available data.')}</p>}
         {loadError && <p role="status">{dataMessage}</p>}
       </section>
       <section className="operator-section">

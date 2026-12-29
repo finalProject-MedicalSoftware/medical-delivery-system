@@ -25,6 +25,7 @@ export default function MissionDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cancelOutcome, setCancelOutcome] = useState<string | null>(null);
 
   const load = useCallback(() => {
     if (!validId) return;
@@ -50,7 +51,10 @@ export default function MissionDetailPage() {
   const cancelMission = async () => {
     setBusy(true);
     try {
-      if (await requestCancel(request, id, language)) load();
+      const result = await requestCancel(request, id, language);
+      if (!result) return;
+      setCancelOutcome(result.reconciliationRequired ? result.commandOutcome : null);
+      load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -81,6 +85,16 @@ export default function MissionDetailPage() {
   return (
     <div className="space-y-6">
       <PageHeading title={t.detail} description={mission.id ? String(mission.id) : undefined} />
+      {mission.status === 'UNKNOWN' && !mission.simulated && <p role="status" className="text-sm text-amber-700">
+        {language === 'id' ? 'Perlu rekonsiliasi. Pembatalan dan Stop fisik belum terkonfirmasi.'
+          : 'Reconciliation required. Cancellation and physical stop are unconfirmed.'}
+        {cancelOutcome === 'QUEUED_UNCONFIRMED' && (language === 'id' ? ' Permintaan diterima relay.' : ' Relay accepted the request.')}
+        {cancelOutcome === 'UNKNOWN' && (language === 'id' ? ' Hasil pengiriman belum diketahui.' : ' Delivery outcome is unknown.')}
+      </p>}
+      {mission.bedsideStatus === 'PICKUP_UNCONFIRMED' && <p role="status" className="text-sm text-amber-700">
+        {language === 'id' ? 'Perlu Tindak Lanjut. HMI melaporkan waktu pengambilan obat habis.'
+          : 'Follow-up required. The HMI reported a medication pickup timeout.'}
+      </p>}
       {/* Header */}
       <div className="glass-panel p-6 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">

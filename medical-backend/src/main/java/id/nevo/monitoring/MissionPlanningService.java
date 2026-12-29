@@ -53,13 +53,11 @@ public class MissionPlanningService {
     private Map<String, Object> dispatchReal(ManifestRequest request, String userName, UUID scheduleId) {
         if (scheduleId != null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Jadwal misi hanya tersedia untuk lifecycle simulator");
         if (blank(request.robotId())) throw bad("Robot target wajib diisi");
-        UUID requestId = request.requestId();
-        String fingerprint = requestId == null ? null : fingerprint(request);
-        if (requestId != null) {
-            DispatchOutcome previous = existingRequest(requestId, fingerprint);
-            if (previous != null) return response(previous, "ALREADY_ACCEPTED");
+        String fingerprint = request.requestId() == null ? null : fingerprint(request);
+        if (request.requestId() != null) {
+            DispatchOutcome replay = existingRequest(db, request.requestId(), fingerprint);
+            if (replay != null) return real.replayManifest(replay);
         }
-        real.requireDispatchable(request.robotId());
         validateShape(request.items(), real.getCompartmentCount());
         List<PreparedItem> prepared = new ArrayList<>();
         for (ManifestItem item : request.items()) prepared.add(validateLive(item));
@@ -67,24 +65,7 @@ public class MissionPlanningService {
         List<RealMissionService.Stop> stops = new ArrayList<>();
         for (PreparedItem p : prepared) stops.add(new RealMissionService.Stop(p.waypointId(), p.roomCode(), p.bedId(),
                 p.patientMrn(), p.requestCode(), p.compartmentNo(), p.placementUpdatedAt(), p.source(), p.requestCodes()));
-        // Kirim ulang obat yang sudah tiba boleh; klik ganda dan dua perawat bersamaan tidak boleh membuat dua perjalanan.
-        // Perintah ke robot dikirim setelah commit supaya ACK robot selalu menemukan misinya.
-        RealMissionService.Prepared ready = transactions.execute(ignored -> {
-            db.query("SELECT pg_advisory_xact_lock(hashtext(?))", (rs, n) -> 0, "real-dispatch");
-            if (requestId != null && db.update("INSERT INTO t_manifest_request(request_id,payload_fingerprint,manifest_id,robot_id,activation_status) " +
-                    "VALUES (?,?,?,?,'REQUESTED') ON CONFLICT (request_id) DO NOTHING", requestId, fingerprint, manifestId, request.robotId()) == 0) return null;
-            real.requireDispatchable(request.robotId());
-            real.requireNotOnTheWay(stops);
-            return real.prepareManifest(request.robotId(), stops, userName, manifestId);
-        });
-        if (ready == null) return response(existingRequest(requestId, fingerprint), "ALREADY_ACCEPTED");
-        try {
-            return real.sendManifest(request.robotId(), ready, userName, manifestId);
-        } catch (ResponseStatusException e) {
-            // Perintah tidak sampai: lepaskan klaim agar tombol Kirim bisa dicoba lagi.
-            if (requestId != null) db.update("DELETE FROM t_manifest_request WHERE request_id=? AND manifest_id=?", requestId, manifestId);
-            throw e;
-        }
+        return real.dispatchManifest(request.robotId(), stops, userName, manifestId, request.requestId(), fingerprint);
     }
 
     private Map<String, Object> dispatchInternal(ManifestRequest request, String userName,
@@ -98,7 +79,7 @@ public class MissionPlanningService {
             if (scheduleId == null && !db.queryForList(
                     "SELECT id FROM t_scheduled_manifest WHERE request_id=?", request.requestId()).isEmpty())
                 throw conflict("requestId terikat jadwal misi");
-            DispatchOutcome previous = existingRequest(request.requestId(), fingerprint);
+            DispatchOutcome previous = existingRequest(db, request.requestId(), fingerprint);
             if (previous != null) return response(previous, "ALREADY_ACCEPTED");
         }
         if (!"IDLE".equals(simulator.getRobotState().get("status"))) throw conflict("Robot belum siap menerima manifest baru");
@@ -126,7 +107,7 @@ public class MissionPlanningService {
                 int claimed = db.update("INSERT INTO t_manifest_request(request_id,payload_fingerprint,manifest_id,robot_id) " +
                                 "VALUES (?,?,?,?) ON CONFLICT (request_id) DO NOTHING",
                         request.requestId(), fingerprint, manifestId, request.robotId());
-                if (claimed == 0) return existingRequest(request.requestId(), fingerprint);
+                if (claimed == 0) return existingRequest(db, request.requestId(), fingerprint);
             }
             List<Map<String, Object>> created = new ArrayList<>();
             for (int i = 0; i < prepared.size(); i++) {
@@ -186,7 +167,7 @@ public class MissionPlanningService {
                 "activationStatus", activationStatus, "missions", outcome.missions());
     }
 
-    private DispatchOutcome existingRequest(UUID requestId, String fingerprint) {
+    static DispatchOutcome existingRequest(JdbcTemplate db, UUID requestId, String fingerprint) {
         List<Map<String, Object>> rows = db.queryForList(
                 "SELECT manifest_id,payload_fingerprint FROM t_manifest_request WHERE request_id=?", requestId);
         if (rows.isEmpty()) return null;
@@ -315,5 +296,5 @@ public class MissionPlanningService {
     private record PreparedItem(UUID waypointId, String roomCode, String bedId, String patientMrn,
                                 String requestCode, List<String> requestCodes, Integer compartmentNo,
                                 Instant placementUpdatedAt, String source) { }
-    private record DispatchOutcome(UUID manifestId, List<Map<String, Object>> missions, boolean replayed) { }
+    record DispatchOutcome(UUID manifestId, List<Map<String, Object>> missions, boolean replayed) { }
 }

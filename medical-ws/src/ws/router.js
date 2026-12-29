@@ -445,6 +445,17 @@ function isTargetedStop(code, data) {
     data.linear === 0 && data.angular === 0;
 }
 
+function stopCommandId(data) {
+  const id = data?.command_id;
+  return typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id) ? id : undefined;
+}
+
+function stopDelivery(socket, target, data, outcome) {
+  return send(socket, { code: 'STOP_DELIVERY', data: {
+    robot_id: target, command_id: stopCommandId(data), sent: 'EMERGENCY_STOP', outcome, source: 'GATEWAY'
+  } });
+}
+
 /**
  * Robot yang belum mengenal EMERGENCY_STOP membuang kode tak dikenal. Karena itu E-stop juga
  * mengirim TELEOP nol (hentikan gerak manual) dan INTERRUPT (jeda goal Nav2; robot diam → REJECTED tanpa efek).
@@ -452,6 +463,8 @@ function isTargetedStop(code, data) {
  */
 function emergencyFrames(robotId, data) {
   const base = { robot_id: robotId };
+  const commandId = stopCommandId(data);
+  if (commandId) base.command_id = commandId;
   return [
     { code: 'EMERGENCY_STOP', data: { ...base, reason: typeof data?.reason === 'string' ? data.reason.slice(0, 80) : 'WEB' } },
     { code: 'TELEOP', data: { ...base, linear: { x: 0, y: 0, z: 0 }, angular: { x: 0, y: 0, z: 0 } } },
@@ -574,13 +587,16 @@ async function handleUIDownlink(socket, msg) {
     // Kunci dipasang sebelum cek offline: robot yang sedang putus tetap terkunci saat kembali.
     latch().set(target, { reason, by: session.identity.id, at: new Date().toISOString() });
     broadcastToUis(estopFrame(target, reason, session.identity.id), target);
+    backendEvents.stopRequested(target, stopCommandId(msg.data) || generateMessageId(), new Date().toISOString());
   }
   const sock = sessionManager.getRobot(target);
+  if (!sock && msg.code === 'EMERGENCY_STOP' && stopCommandId(msg.data))
+    return stopDelivery(socket, target, msg.data, 'NOT_SENT');
   if (!sock) return send(socket, { code: 'ERROR', data: { error: 'ROBOT_OFFLINE', robot_id: target } });
   if (msg.code === 'EMERGENCY_STOP') {
     const sentAll = emergencyFrames(target, msg.data).map((f) => send(sock, f)).every(Boolean);
     logger.warn(`[Router] EMERGENCY_STOP -> ${target} (${sentAll ? 'terkirim' : 'sebagian gagal'})`);
-    return send(socket, { code: 'STOP_DELIVERY', data: { robot_id: target, sent: 'EMERGENCY_STOP', outcome: sentAll ? 'SENT_UNCONFIRMED' : 'UNKNOWN' } });
+    return stopDelivery(socket, target, msg.data, sentAll ? 'SENT_UNCONFIRMED' : 'UNKNOWN');
   }
   const frame = uiFrame(msg.code, { ...msg.data, robot_id: target }, teleopCfg());
   if (!frame) return send(socket, { code: 'ERROR', data: { error: 'INVALID_PARAMS', robot_id: target } });

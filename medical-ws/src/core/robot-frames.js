@@ -66,10 +66,7 @@ function commandFrames(command, params, robotId, commandId, cfg) {
       return { frames: [{ code: 'MOVE', data: { ...base, type: 'HOMEBASE', sequence: -1, dest, home_base: dest } }] };
     }
     case 'CMD_CANCEL_MISSION':
-      return { frames: [
-        { code: 'INTERRUPT', data: { ...base } },
-        { code: 'INTERRUPT_CONFIRM', data: { ...base } },
-      ] };
+      return { frames: [{ code: 'INTERRUPT', data: { ...base } }] };
     case 'CMD_DISPATCH_OP': {
       const tasks = Array.isArray(p.trayTasks) ? p.trayTasks : [];
       if (tasks.length < 1 || tasks.length > MAX_TRAYS) return { error: 'INVALID_PARAMS' };

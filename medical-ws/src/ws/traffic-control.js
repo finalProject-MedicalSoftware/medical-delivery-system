@@ -36,8 +36,12 @@ function sendBounded(socket, payload) {
     socket.terminate();
     return false;
   }
-  socket.send(raw);
-  return true;
+  try {
+    socket.send(raw);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 module.exports = { allowFrame, sendBounded };

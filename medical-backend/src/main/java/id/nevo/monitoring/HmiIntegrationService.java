@@ -35,13 +35,17 @@ public class HmiIntegrationService {
     private final JdbcTemplate db;
     private final SimrsClientService simrs;
     private final SimulatorVoiceIdentityService simulatorIdentity;
+    private final SimrsOutboundSyncService outbox;
+    @org.springframework.beans.factory.annotation.Value("${nevo.hmi.pickup-timeout-seconds:15}")
+    private int pickupTimeoutSeconds = 15;
     private final SecureRandom random = new SecureRandom();
 
     @Autowired
-    public HmiIntegrationService(JdbcTemplate db, SimrsClientService simrs, SimulatorVoiceIdentityService simulatorIdentity) {
+    public HmiIntegrationService(JdbcTemplate db, SimrsClientService simrs, SimulatorVoiceIdentityService simulatorIdentity, SimrsOutboundSyncService outbox) {
         this.db = db; this.simrs = simrs; this.simulatorIdentity = simulatorIdentity;
+        this.outbox = outbox;
     }
-    HmiIntegrationService(JdbcTemplate db, SimrsClientService simrs) { this(db, simrs, null); }
+    HmiIntegrationService(JdbcTemplate db, SimrsClientService simrs) { this(db, simrs, null, null); }
 
     static ResponseStatusException reject(HttpStatus status, String message) {
         return new ResponseStatusException(status, message);
@@ -313,6 +317,17 @@ public class HmiIntegrationService {
 
     /** Only the unique running stop, or a recent last navigated stop, is observable. */
     private List<Map<String, Object>> currentStop(Principal principal) {
+        List<Map<String, Object>> arrived = db.queryForList(
+                "SELECT m.id,m.manifest_id,m.manifest_sequence,m.status::text AS status,m.simulated,m.bed_id,m.updated_at,dc.compartment_no " +
+                "FROM t_mission m JOIN t_delivery_compartment dc ON dc.mission_id=m.id " +
+                "WHERE m.robot_id=? AND m.manifest_id IS NOT NULL AND NOT m.simulated AND m.status='SUCCEEDED' " +
+                "AND m.controller_session_epoch IS NOT NULL AND m.updated_at>now()-interval '10 minutes' " +
+                "AND NOT EXISTS (SELECT 1 FROM t_mission newer WHERE newer.robot_id=m.robot_id AND NOT newer.simulated " +
+                "AND ((newer.manifest_id IS DISTINCT FROM m.manifest_id AND newer.created_at>m.created_at) OR " +
+                "(newer.manifest_id=m.manifest_id AND newer.manifest_sequence>m.manifest_sequence AND newer.status IN ('SUCCEEDED','UNKNOWN')))) " +
+                "ORDER BY m.updated_at DESC LIMIT 2", principal.robotId());
+        if (arrived.size() == 1) return arrived;
+        if (arrived.size() > 1) throw reject(HttpStatus.CONFLICT, "Stop aktif tidak dapat dipastikan");
         List<Map<String, Object>> rows = db.queryForList(
                 "SELECT m.id,m.manifest_id,m.manifest_sequence,m.status::text AS status,m.simulated,m.bed_id,m.updated_at,dc.compartment_no " +
                         "FROM t_mission m JOIN t_delivery_compartment dc ON dc.mission_id=m.id " +
@@ -413,9 +428,19 @@ public class HmiIntegrationService {
         if (!stopId.equals(currentStop(principal).get(0).get("id")))
             throw reject(HttpStatus.CONFLICT, "Stop bukan context terkini");
         List<Map<String, Object>> rows = db.queryForList(
-                "SELECT m.updated_at FROM t_mission m WHERE m.id=? AND m.robot_id=? AND m.status IN ('EXECUTING','SUCCEEDED') FOR UPDATE", stopId, principal.robotId());
+                "SELECT m.updated_at,m.status::text AS status,m.simulated,m.controller_session_epoch FROM t_mission m WHERE m.id=? AND m.robot_id=? AND m.status IN ('EXECUTING','SUCCEEDED') FOR UPDATE", stopId, principal.robotId());
         if (rows.size() != 1 || !version.equals(((Timestamp) rows.get(0).get("updated_at")).toInstant().toString()))
             throw reject(HttpStatus.CONFLICT, "Context stop kedaluwarsa atau tidak aktif");
+        boolean pickupTimeout = "HMI_PICKUP_TIMEOUT".equals(eventType);
+        Map<String, Object> stop = rows.get(0);
+        if (pickupTimeout && (!"SUCCEEDED".equals(stop.get("status")) || Boolean.TRUE.equals(stop.get("simulated"))
+                || stop.get("controller_session_epoch") == null
+                || ((Timestamp) stop.get("updated_at")).toInstant()
+                        .plusSeconds(Math.max(1, pickupTimeoutSeconds)).isAfter(Instant.now())))
+            throw reject(HttpStatus.CONFLICT, "Batas waktu pengambilan belum terbukti untuk stop ini");
+        if (pickupTimeout && db.queryForList(
+                "SELECT 1 FROM t_mission_delivery_request WHERE mission_id=? LIMIT 1", Integer.class, stopId).isEmpty())
+            throw reject(HttpStatus.CONFLICT, "Permintaan SIMRS untuk stop tidak ditemukan");
         int inserted = db.update("INSERT INTO h_hmi_bedside_event(event_id,device_id,session_id,stop_mission_id,event_type,context_version,payload_sha256,decision) " +
                         "VALUES (?,?,?,?,?,?,?,'RECORDED') ON CONFLICT(event_id) DO NOTHING",
                 eventId, principal.deviceId(), principal.sessionId(), stopId, eventType, version, hash);
@@ -425,6 +450,8 @@ public class HmiIntegrationService {
             if (!principal.deviceId().equals(saved.get("device_id")) || !hash.equals(saved.get("payload_sha256")))
                 throw reject(HttpStatus.CONFLICT, "eventId telah digunakan dengan payload berbeda");
         }
+        if (inserted == 1 && pickupTimeout)
+            outbox.enqueueMission(stopId, "NOT_COLLECTED", "HMI melaporkan pengambilan melewati batas waktu", null);
         return event(principal, eventId);
     }
 

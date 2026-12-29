@@ -56,6 +56,35 @@ function equivalentReplay(existing: { statusAfter: string; notes: string | null;
     (toStatus !== "ARRIVED_AT_ROOM" || (stored.compartmentNo ?? null) === compartment);
 }
 
+export async function GET(req: NextRequest) {
+  const gate = checkMonitoringToken(req);
+  if (!gate.ok) return gate.response;
+
+  const requestCode = req.nextUrl.searchParams.get("requestCode");
+  if (!requestCode || requestCode.length > 128) {
+    return Response.json({ error: "requestCode tidak valid" }, { status: 400 });
+  }
+
+  const { default: prisma } = await import("@/lib/prisma");
+  const delivery = await prisma.deliveryRequest.findUnique({
+    where: { requestCode },
+    select: { id: true, status: true },
+  });
+  if (!delivery) return Response.json({ error: "Pengantaran tidak ditemukan" }, { status: 404 });
+
+  const arrival = await prisma.deliveryEvent.findFirst({
+    where: { deliveryRequestId: delivery.id, statusAfter: "ARRIVED_AT_ROOM" },
+    orderBy: { createdAt: "desc" },
+    select: { payload: true },
+  });
+  const payload = arrival?.payload;
+  const compartmentNo = payload && typeof payload === "object" && !Array.isArray(payload)
+    ? payload.compartmentNo ?? null : null;
+  return Response.json({ requestCode, status: delivery.status, compartmentNo }, {
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
 export async function POST(req: NextRequest) {
   const gate = checkMonitoringToken(req);
   if (!gate.ok) return gate.response;
