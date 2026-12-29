@@ -38,7 +38,7 @@ const dock = commandFrames('CMD_RETURN_TO_DOCK', { dest }, 'TFRB5', 'c2', cfg);
 assert.deepStrictEqual([dock.frames[0].code, dock.frames[0].data.type, dock.frames[0].data.sequence], ['MOVE', 'HOMEBASE', -1]);
 assert.strictEqual(commandFrames('CMD_RETURN_TO_DOCK', {}, 'TFRB5', 'c', cfg).error, 'INVALID_PARAMS');
 
-assert.deepStrictEqual(commandFrames('CMD_CANCEL_MISSION', {}, 'TFRB5', 'c3', cfg).frames.map((f) => f.code), ['INTERRUPT', 'INTERRUPT_CONFIRM']);
+assert.deepStrictEqual(commandFrames('CMD_CANCEL_MISSION', {}, 'TFRB5', 'c3', cfg).frames.map((f) => f.code), ['INTERRUPT']);
 assert.strictEqual(commandFrames('CMD_PICKUP_CONFIRM', { sequence: 2 }, 'TFRB5', 'c4', cfg).frames[0].data.sequence, 2);
 assert.strictEqual(commandFrames('CMD_PICKUP_CONFIRM', {}, 'TFRB5', 'c', cfg).error, 'INVALID_PARAMS');
 assert.strictEqual(commandFrames('CMD_SET_SPEED', { speed: 1 }, 'TFRB5', 'c', cfg).error, 'CODE_NOT_ALLOWED');

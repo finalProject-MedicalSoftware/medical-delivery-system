@@ -8,8 +8,11 @@ const { BACKEND_EVENT_CODES } = require('../core/robot-frames');
  * tidak pernah memblokir relay ke UI/Kafka.
  */
 function forward(frame) {
+  if (frame && BACKEND_EVENT_CODES.has(frame.code)) send(frame);
+}
+
+function send(frame) {
   if (!config.BACKEND_EVENTS_URL || !config.INTERNAL_PUBLISH_SECRET) return;
-  if (!frame || !BACKEND_EVENT_CODES.has(frame.code)) return;
   fetch(config.BACKEND_EVENTS_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Internal-Secret': config.INTERNAL_PUBLISH_SECRET },
@@ -60,4 +63,8 @@ async function call(frame) {
   }
 }
 
-module.exports = { forward, store, call };
+function stopRequested(robotId, commandId, requestedAt) {
+  send({ code: 'GATEWAY_STOP_REQUESTED', data: { robotId, commandId, requestedAt } });
+}
+
+module.exports = { forward, store, call, stopRequested };

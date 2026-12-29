@@ -20,18 +20,23 @@ export default function TrackingPage() {
   const [waypoints, setWaypoints] = useState<WaypointItem[]>([]);
   const [eventLogs, setEventLogs] = useState<string[]>([]);
   const seenEvents = React.useRef(new Set<string>());
-  const [lastHeartbeat, setLastHeartbeat] = useState<number>(Date.now());
+  const isStale = selectedRobotConnected && !selectedRobotHasTelemetry;
+  const frame = robotFrames.find(entry => entry.robot_id === selectedRobotId);
+  const position = frame?.position;
+  const pose = !selectedRobotHasTelemetry ? null : telemetry.simulated ? telemetry.pose
+    : position && typeof position.x === 'number' && typeof position.y === 'number' && typeof position.yaw === 'number'
+      && [position.x, position.y, position.yaw].every(Number.isFinite)
+      ? { x: position.x, y: position.y, yaw: position.yaw } : null;
+  const robotPose = telemetry.simulated || (position?.map_id != null &&
+    (position.map_id === activeMap?.id || position.map_id === activeMap?.robotMapId)) ? pose : null;
+  const mode = telemetry.simulated ? telemetry.mode : frame?.mode || dict.common.unknown;
+  const status = telemetry.simulated ? telemetry.status : frame?.status || dict.common.unknown;
 
-  useEffect(() => {
-    setLastHeartbeat(Date.now());
-  }, [telemetry]);
-
-  const isStale = wsConnected && Date.now() - lastHeartbeat > 3000;
 
   useEffect(() => {
     request('mappings')
       .then(async (mappings: any[]) => {
-        const ros = mappings.find((m) => m.kind === 'ROS' && m.active) || mappings.find((m) => m.kind === 'ROS');
+        const ros = mappings.find((m) => m.kind === 'ROS' && m.active);
         if (ros) {
           const meta = await request(`maps/${ros.id}/metadata`);
           setActiveMap(meta);
@@ -67,7 +72,7 @@ export default function TrackingPage() {
               selectedWaypointId={null}
               onSelectWaypoint={() => {}}
               onPickCoordinate={() => {}}
-              robotPose={selectedRobotHasTelemetry ? telemetry.pose : null}
+              robotPose={robotPose}
             />
           ) : (
             <div className="map-empty">
@@ -81,41 +86,41 @@ export default function TrackingPage() {
         <div className="lg:col-span-4 min-w-0">
           {/* Pose card */}
           <section className="glass-panel tracking-panel p-5 space-y-3">
-            <div className="tracking-identity"><RobotArtwork variant="head" /><div><strong>{telemetry.name || telemetry.robotId || 'NEVO'}</strong><span className="status-pill status-info">{selectedRobotConnected ? telemetry.mode : dict.common.noData}</span></div></div>
-            {selectedRobotHasTelemetry ? <>
+            <div className="tracking-identity"><RobotArtwork variant="head" /><div><strong>{telemetry.name || telemetry.robotId || 'NEVO'}</strong><span className="status-pill status-info">{selectedRobotConnected ? mode : dict.common.noData}</span></div></div>
+            {pose ? <>
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="bg-elevated p-3 rounded-xl border border-base">
                 <span className="text-[10px] txt-sec block mb-0.5">X</span>
-                <span className="font-mono text-base font-bold txt-main">{telemetry.pose.x.toFixed(3)}</span>
+                <span className="font-mono text-base font-bold txt-main">{pose.x.toFixed(3)}</span>
               </div>
               <div className="bg-elevated p-3 rounded-xl border border-base">
                 <span className="text-[10px] txt-sec block mb-0.5">Y</span>
-                <span className="font-mono text-base font-bold txt-main">{telemetry.pose.y.toFixed(3)}</span>
+                <span className="font-mono text-base font-bold txt-main">{pose.y.toFixed(3)}</span>
               </div>
               <div className="bg-elevated p-3 rounded-xl border border-base">
                 <span className="text-[10px] txt-sec block mb-0.5">Yaw</span>
                 <span className="font-mono text-base font-bold txt-accent">
-                  {telemetry.pose.yaw.toFixed(2)} rad
+                  {pose.yaw.toFixed(2)} rad
                 </span>
                 <span className="text-[10px] txt-sec block">
-                  ({Math.round((telemetry.pose.yaw * 180) / Math.PI)}°)
+                  ({Math.round((pose.yaw * 180) / Math.PI)}°)
                 </span>
               </div>
               <div className="bg-elevated p-3 rounded-xl border border-base">
                 <span className="text-[10px] txt-sec block mb-0.5">{t.speed}</span>
-                <span className="font-mono text-base font-bold txt-main">{telemetry.speed.toFixed(2)} m/s</span>
+                <span className="font-mono text-base font-bold txt-main">{telemetry.simulated ? `${telemetry.speed.toFixed(2)} m/s` : '—'}</span>
               </div>
             </div>
             <div className="p-3 bg-elevated/50 rounded-xl border border-base space-y-1.5 text-xs">
               <div className="flex justify-between">
                 <span className="txt-sec">{t.status}:</span>
-                <strong className={`font-mono ${telemetry.status === 'NAVIGATING' ? 'text-info animate-pulse' : 'text-success'}`}>
-                  {telemetry.status}
+                <strong className={`font-mono ${status === 'NAVIGATING' ? 'text-info animate-pulse' : 'text-success'}`}>
+                  {status}
                 </strong>
               </div>
               <div className="flex justify-between">
                 <span className="txt-sec">{dict.common.mode}:</span>
-                <strong className="txt-main">{telemetry.mode}</strong>
+                <strong className="txt-main">{mode}</strong>
               </div>
             </div>
             </> : <p className="p-6 txt-sec text-sm text-center">{dict.common.noData}</p>}

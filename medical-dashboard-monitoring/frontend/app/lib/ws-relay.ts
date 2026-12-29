@@ -13,7 +13,7 @@ import { randomBytes } from 'crypto';
 import WebSocket from 'ws';
 import { wsBackendUrl, wsAuthToken } from './ws-config.server';
 import { getSession } from './ws-session';
-import { applyBootStatus, applyAlerts, batteryFrameVoltage, GATEWAY_FRAMES, type RobotAlerts, reportedRobotMode } from './robot-roster';
+import { applyBootStatus, applyAlerts, batteryFrameVoltage, GATEWAY_FRAMES, type RobotAlerts, reportedRobotMode, rosterFreshness } from './robot-roster';
 
 // ---- channel matching (mirror medical-ws/src/core/channels.js) ----
 export type Channel = { kind: 'all' | 'ward' | 'delivery' | 'robot'; code?: string };
@@ -33,7 +33,7 @@ function matches(item: any, channels: Channel[]): boolean {
 }
 
 // ---- roster cache (dari uplink robot: READY/POSITION/BATTERY/ERROR) ----
-export interface RosterEntry extends RobotAlerts { robot_id: string; lastCode: string; lastSeen: number; status: string; online?: boolean; mode?: string; position: any; battery: number | null; batteryVoltage?: number | null; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; freshness?: 'FRESH' | 'STALE' | 'UNKNOWN'; sessionEpoch?: number; gatewayReceiveSequence?: number; sourceTimestamp?: string | null; gatewayReceivedAt?: string; }
+export interface RosterEntry extends RobotAlerts { robot_id: string; lastCode: string; lastSeen: number; status: string; online?: boolean; mode?: string; position: any; battery: number | null; batteryVoltage?: number | null; batteryAt?: string; diag?: 'INITIALIZING' | 'READY' | 'FAILED'; initMessage?: string; freshness?: 'FRESH' | 'STALE' | 'UNKNOWN'; sessionEpoch?: number; gatewayReceiveSequence?: number; sourceTimestamp?: string | null; gatewayReceivedAt?: string; }
 
 const ROBOT_STATE_CODES = new Set(['ROBOT_PRESENCE', 'READY', 'MODE', 'MAPPING_STATUS', 'POSITION', 'BATTERY',
   'EMERGENCY_STOP', 'ESTOP_RESET', 'HMI_ATTENTION', 'ROBOT_STUCK', 'GOAL_COMPLETE', 'ACK']);
@@ -47,10 +47,14 @@ interface RelayState {
   reconnectTimer: NodeJS.Timeout | null;
   registered: boolean;
   roster: Map<string, RosterEntry>;
+  stops: Map<string, PendingStop>;
   subs: Map<string, { channels: Channel[]; send: (s: string) => void }>;
 }
+type StopOutcome = 'SENT_UNCONFIRMED' | 'QUEUED_UNCONFIRMED' | 'NOT_SENT' | 'UNKNOWN';
+type PendingStop = { robotId: string; complete: (outcome: StopOutcome) => void };
+
 const g = globalThis as unknown as { __nevoWsRelay?: RelayState };
-const state: RelayState = g.__nevoWsRelay ??= { ws: null, reconnectTimer: null, registered: false, roster: new Map(), subs: new Map() };
+const state: RelayState = g.__nevoWsRelay ??= { ws: null, reconnectTimer: null, registered: false, roster: new Map(), stops: new Map(), subs: new Map() };
 
 function publishRelayState(connected: boolean): void {
   const message = JSON.stringify({ type: 'SSE_RELAY', connected, robots: connected ? rosterSnapshot() : [] });
@@ -101,6 +105,9 @@ function trackRoster(frame: any): boolean {
     e.initMessage = undefined;
     e.mode = undefined;
     e.batteryVoltage = null;
+    e.battery = null;
+    e.batteryAt = undefined;
+    e.position = null;
     e.online = undefined;
   }
   if (frame.code === 'ROBOT_PRESENCE') {
@@ -112,6 +119,9 @@ function trackRoster(frame: any): boolean {
       e.status = 'OFFLINE';
       e.mode = undefined;
       e.batteryVoltage = null;
+      e.battery = null;
+      e.batteryAt = undefined;
+      e.position = null;
     }
     else if (e.status === 'UNKNOWN' || e.status === 'OFFLINE') e.status = 'CONNECTED';
     state.roster.set(id, e);
@@ -126,7 +136,9 @@ function trackRoster(frame: any): boolean {
   e.gatewayReceivedAt = typeof d.gatewayReceivedAt === 'string' ? d.gatewayReceivedAt : undefined;
   if (frame.code === 'POSITION') e.position = d;
   if (frame.code === 'BATTERY') {
-    e.battery = d.battery_percent ?? d.battery ?? null;
+    const percent = d.battery_percent ?? d.battery;
+    e.battery = typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100 ? percent : null;
+    e.batteryAt = e.gatewayReceivedAt;
     e.batteryVoltage = batteryFrameVoltage(d);
   }
   applyBootStatus(e, frame.code, d);
@@ -140,6 +152,9 @@ function trackRoster(frame: any): boolean {
     e.online = false;
     e.mode = undefined;
     e.batteryVoltage = null;
+    e.battery = null;
+    e.batteryAt = undefined;
+    e.position = null;
   } else if (['READY', 'MODE', 'POSITION', 'MAPPING_STATUS'].includes(frame.code)) {
     e.mode = reportedRobotMode(d.mode) ?? e.mode;
   }
@@ -151,11 +166,35 @@ function trackRoster(frame: any): boolean {
 
 export function rosterSnapshot(): RosterEntry[] {
   const now = Date.now();
-  return [...state.roster.values()].map((entry) =>
-    now - entry.lastSeen >= TELEMETRY_TTL_MS
-      ? { ...entry, freshness: 'STALE' as const, status: 'UNKNOWN', online: undefined, mode: undefined, batteryVoltage: null }
-      : { ...entry }
-  ).sort((a, b) => a.robot_id.localeCompare(b.robot_id));
+  return [...state.roster.values()].map((entry) => {
+    const stale = now - entry.lastSeen >= TELEMETRY_TTL_MS;
+    const fresh = rosterFreshness(entry, now, TELEMETRY_TTL_MS);
+    return {
+      ...entry,
+      ...(stale ? { freshness: 'STALE' as const, status: 'UNKNOWN', online: undefined, mode: undefined } : {}),
+      battery: fresh.battery ? entry.battery : null,
+      batteryVoltage: fresh.battery ? entry.batteryVoltage : null,
+      position: fresh.position ? entry.position : null,
+    };
+  }).sort((a, b) => a.robot_id.localeCompare(b.robot_id));
+}
+
+export function requestEmergencyStop(robotId: string, reason: string, commandId: string): Promise<StopOutcome> {
+  return new Promise((resolve) => {
+    const complete = (outcome: StopOutcome) => {
+      clearTimeout(timer);
+      state.stops.delete(commandId);
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => complete('QUEUED_UNCONFIRMED'), 1200);
+    state.stops.set(commandId, { robotId, complete });
+    try {
+      if (!sendDownlink({ code: 'EMERGENCY_STOP', data: { robot_id: robotId, reason, command_id: commandId } }))
+        complete('NOT_SENT');
+    } catch {
+      complete('UNKNOWN');
+    }
+  });
 }
 
 function connect(): void {
@@ -194,9 +233,18 @@ function connect(): void {
     }
     if (!state.registered) return; // Ignore uplink until this socket has a valid SI UI ACK.
     if (getSession().conn.on !== true) return; // relay OFF -> diamkan subscriber.
-    if (item?.code && item.data?.robot_id && !trackRoster(item)) return;
+    if (item?.code === 'STOP_DELIVERY') {
+      const detail = item.data;
+      const pending = state.stops.get(detail?.command_id);
+      if (pending && pending.robotId === detail.robot_id && detail.source === 'GATEWAY'
+          && detail.gatewayReceivedAt === undefined
+          && ['SENT_UNCONFIRMED', 'NOT_SENT', 'UNKNOWN'].includes(detail.outcome))
+        pending.complete(detail.outcome);
+      return;
+    }
+    if (item?.code && item.data?.robot_id && (item.data.sessionEpoch != null || ROBOT_STATE_CODES.has(item.code)) && !trackRoster(item)) return;
     const text = JSON.stringify(item);
-    const entry = ROBOT_STATE_CODES.has(item?.code) ? state.roster.get(item?.data?.robot_id) : undefined;
+    const entry = ROBOT_STATE_CODES.has(item?.code) ? rosterSnapshot().find(robot => robot.robot_id === item?.data?.robot_id) : undefined;
     const summary = entry ? JSON.stringify({ type: 'SSE_ROBOT_STATE', robot: entry }) : null;
     for (const sub of state.subs.values()) {
       if (matches(item, sub.channels)) {
@@ -212,6 +260,7 @@ function connect(): void {
     state.registered = false;
     state.roster.clear();
     publishRelayState(false);
+    for (const stop of state.stops.values()) stop.complete('UNKNOWN');
     state.ws = null;
     state.reconnectTimer = setTimeout(() => { state.reconnectTimer = null; connect(); }, 3000);
   });
@@ -235,6 +284,7 @@ export function resetRelay(): void {
   if (state.ws) { state.ws.close(); state.ws = null; }
   state.registered = false;
   state.roster.clear();
+  for (const stop of state.stops.values()) stop.complete('UNKNOWN');
   publishRelayState(false);
 }
 

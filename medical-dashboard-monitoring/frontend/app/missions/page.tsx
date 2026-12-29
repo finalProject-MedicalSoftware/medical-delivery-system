@@ -205,7 +205,12 @@ function MissionContent() {
       pending.current = null;
       if (mode === 'NOW') {
         const missionId = result?.missions?.[0]?.missionId;
-        setReceipt({ text: 'Perintah pengantaran sudah dikirim. Pantau perjalanan robot dan serah-terima obat di Monitoring.',
+        const receiptText = result?.status === 'RECONCILIATION_REQUIRED'
+          ? 'Outcome pengiriman rute belum terverifikasi. Tinjau misi sebelum mengirim perintah lain.'
+          : result?.missions?.[0]?.simulated === true
+            ? 'Pengantaran diterima untuk antrean simulasi. Status robot dan serah-terima obat tetap perlu dipantau.'
+            : 'Manifest tercatat. Pantau konfirmasi rute dari controller dan hasil pengantaran.';
+        setReceipt({ text: receiptText,
           href: missionId ? `/missions/${missionId}` : '/monitoring',
           label: missionId ? 'Lihat detail misi' : 'Buka Monitoring' });
       } else {

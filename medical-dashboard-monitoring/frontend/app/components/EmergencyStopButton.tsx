@@ -11,52 +11,59 @@ import { OctagonX } from 'lucide-react';
 import { csrfHeaders } from '../lib/csrf';
 import { useLanguage } from './LanguageProvider';
 
-type StopResult = { kind: 'empty' } | { kind: 'sent'; robots: string[] } | { kind: 'failed'; count: number };
+type StopOutcome = 'SENT_UNCONFIRMED' | 'QUEUED_UNCONFIRMED' | 'NOT_SENT' | 'UNKNOWN';
+type StopResult = { robotId: string; outcome: StopOutcome };
 
 export default function EmergencyStopButton({ robotId }: { robotId: string }) {
   const [busy, setBusy] = useState(false);
   const { language } = useLanguage();
   const isId = language === 'id';
-  const [result, setResult] = useState<StopResult | null>(null);
-  let note = '';
-  if (result?.kind === 'empty') note = isId ? 'Tidak ada robot online' : 'No robots online';
-  if (result?.kind === 'sent') note = isId
-    ? `STOP terkirim ke ${result.robots.join(', ')} · pastikan robot benar-benar diam`
-    : `STOP sent to ${result.robots.join(', ')} · verify that the robots have stopped`;
-  if (result?.kind === 'failed') note = isId
-    ? `STOP gagal ke ${result.count} robot · hentikan manual!`
-    : `STOP failed for ${result.count} robot(s) · stop them manually!`;
+  const [results, setResults] = useState<StopResult[] | null>(null);
+  const labels: Record<StopOutcome, string> = {
+    SENT_UNCONFIRMED: isId ? 'diteruskan gateway' : 'forwarded by gateway',
+    QUEUED_UNCONFIRMED: isId ? 'diterima relay, penerusan belum diketahui' : 'accepted by relay, forwarding unknown',
+    NOT_SENT: isId ? 'tidak dikirim' : 'not sent',
+    UNKNOWN: isId ? 'hasil pengiriman tidak diketahui' : 'delivery outcome unknown',
+  };
+  const note = results?.length
+    ? `${results.map(result => `${result.robotId}: ${labels[result.outcome]}`).join(' · ')}. ${isId
+      ? 'Robot belum terkonfirmasi berhenti. Periksa langsung dan gunakan penghenti fisik bila perlu.'
+      : 'Physical stop unconfirmed. Check on site and use the physical stop if needed.'}`
+    : results && (isId ? 'Tidak ada target Stop' : 'No Stop target');
 
-  const send = async (id: string) => {
-    const res = await fetch('/api/ws/command', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...csrfHeaders() },
-      body: JSON.stringify({ code: 'EMERGENCY_STOP', data: { robot_id: id } }),
-    }).catch(() => null);
-    return !!res && res.ok;
+  const send = async (id: string): Promise<StopResult> => {
+    try {
+      const res = await fetch('/api/ws/command', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...csrfHeaders() },
+        body: JSON.stringify({ code: 'EMERGENCY_STOP', data: { robot_id: id } }),
+        signal: AbortSignal.timeout(4500),
+      });
+      const data = await res.json();
+      const outcome = data.robotId === id && Object.hasOwn(labels, data.outcome) ? data.outcome as StopOutcome : 'UNKNOWN';
+      return { robotId: id, outcome };
+    } catch {
+      return { robotId: id, outcome: 'UNKNOWN' };
+    }
   };
 
   const onClick = async () => {
     setBusy(true);
-    setResult(null);
+    setResults(null);
     try {
       // Semua robot online di gateway; robot terpilih hanya dipakai bila roster tidak terbaca (bisa jadi ID simulasi).
-      const roster = await fetch('/api/ws/command', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : { robots: [] })).catch(() => ({ robots: [] }));
-      const online: string[] = (Array.isArray(roster.robots) ? roster.robots : []).map((r: { robot_id?: string }) => r.robot_id).filter(Boolean);
+      const roster = await fetch('/api/ws/command', { cache: 'no-store', signal: AbortSignal.timeout(1200) }).then((r) => (r.ok ? r.json() : { robots: [] })).catch(() => ({ robots: [] }));
+      const online: string[] = (Array.isArray(roster.robots) ? roster.robots : []).filter((r: { online?: boolean }) => r.online === true).map((r: { robot_id?: string }) => r.robot_id).filter(Boolean);
       const targets = online.length ? Array.from(new Set(online)) : (robotId ? [robotId] : []);
-      if (!targets.length) { setResult({ kind: 'empty' }); return; }
-      const results = await Promise.all(targets.map(send));
-      const ok = results.filter(Boolean).length;
-      setResult(ok === targets.length ? { kind: 'sent', robots: targets } : { kind: 'failed', count: targets.length - ok });
+      setResults(await Promise.all(targets.map(send)));
     } finally {
       setBusy(false);
-      setTimeout(() => setResult(null), 8000);
     }
   };
 
   return (
     <div className="flex items-center gap-2 min-w-0">
-      {note && <span role="status" className="hidden md:block text-xs font-semibold text-error truncate max-w-[22rem]">{note}</span>}
+      {note && <span role="status" className="fixed bottom-4 left-4 right-4 z-50 rounded-xl border border-base bg-white p-3 text-xs font-semibold text-error shadow-sm sm:left-auto sm:max-w-sm">{note}</span>}
       <button
         type="button"
         onClick={onClick}

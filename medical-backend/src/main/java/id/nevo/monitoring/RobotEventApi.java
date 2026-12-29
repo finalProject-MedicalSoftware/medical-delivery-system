@@ -36,12 +36,13 @@ public class RobotEventApi {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
         Object data = frame.get("data");
-        if ("HMI_REPORT".equals(frame.get("code")))
-            return reports.store(data instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of());
-        if (String.valueOf(frame.get("code")).startsWith("CALL_"))
-            return calls.tabletEvent(String.valueOf(frame.get("code")), data instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of());
+        Map<String, Object> fields = data instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        String code = String.valueOf(frame.get("code"));
+        if ("HMI_REPORT".equals(code)) return reports.store(fields);
+        if (code.startsWith("CALL_")) return calls.tabletEvent(code, fields);
         if (missions == null) return Map.of("handled", false, "reason", "ROBOT_MODE bukan real");
-        missions.onRobotEvent(String.valueOf(frame.get("code")), data instanceof Map<?, ?> m ? (Map<String, Object>) m : null);
+        if ("GATEWAY_STOP_REQUESTED".equals(code)) missions.onEmergencyStopRequest(fields);
+        else missions.onRobotEvent(code, fields);
         return Map.of("handled", true);
     }
 }

@@ -69,3 +69,23 @@ export function robotLabel(robots: ReadonlyArray<{ robotId: string; name?: strin
   if (!robotId) return '-';
   return robots.find((robot) => robot.robotId === robotId)?.name?.trim() || robotId;
 }
+
+type TimedRosterState = {
+  lastSeen: number;
+  online?: boolean;
+  batteryAt?: string;
+  position?: { gatewayReceivedAt?: string } | null;
+};
+
+export function rosterFreshness(robot: TimedRosterState, now: number, ttl: number) {
+  const session = now - robot.lastSeen < ttl && robot.online !== false;
+  const timestampFresh = (value?: string) => {
+    const age = value ? now - Date.parse(value) : Infinity;
+    return age >= -5000 && age < ttl;
+  };
+  return {
+    session,
+    battery: session && timestampFresh(robot.batteryAt),
+    position: session && timestampFresh(robot.position?.gatewayReceivedAt),
+  };
+}

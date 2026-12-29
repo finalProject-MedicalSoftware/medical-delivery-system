@@ -7,7 +7,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -27,8 +26,6 @@ public class MissionApi {
     private final MissionPlanningService planningService;
     private final ReauthenticationService reauthentication;
     private final AccessAuditService accessAudit;
-    @Value("${nevo.hmi.clinical-enabled:false}")
-    private boolean hmiClinicalEnabled;
 
     @Autowired
     public MissionApi(JdbcTemplate db, ObjectProvider<SimulatedRobotService> robotService, RobotAdapter robotAdapter, SimrsClientService simrsService, SimrsAdminService adminService, MissionPlanningService planningService,
@@ -141,7 +138,6 @@ public class MissionApi {
         }
         UUID commandId = UUID.randomUUID();
         robotAdapter.executeCommand(commandId, robotId, req.command(), user.getName(), req.params() == null ? Map.of() : req.params());
-        if (realMissions != null && "CMD_CANCEL_MISSION".equals(req.command())) realMissions.cancelActive(robotId, user.getName());
         return Map.of("commandId", commandId.toString(), "simulated", robotAdapter == robotService);
     }
 
@@ -211,11 +207,11 @@ public class MissionApi {
     public List<Map<String, Object>> getMissions(@RequestParam(value = "limit", defaultValue = "50") int limit,
                                                  @RequestParam(defaultValue = "false") boolean executingOnly,
                                                  @RequestParam(defaultValue = "false") boolean activeOnly) {
-        // activeOnly = berjalan + yang masih menunggu robot; keduanya bisa dibatalkan perawat.
-        String filter = activeOnly
-                ? "WHERE m.status IN ('QUEUED','SUBMITTED','BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED','EXECUTING') AND m.mission_source IS DISTINCT FROM 'RETURN_HOME' "
-                : executingOnly
-                ? "WHERE m.status = 'EXECUTING' AND m.mission_source IS DISTINCT FROM 'RETURN_HOME' "
+        String active = activeOnly ? "'QUEUED','SUBMITTED','BACKEND_ACCEPTED','ROBOT_ACKNOWLEDGED','EXECUTING'" : "'EXECUTING'";
+        String filter = (activeOnly || executingOnly)
+                ? "WHERE (m.status IN (" + active + ") OR (m.status='UNKNOWN' AND NOT m.simulated) OR " +
+                  "(m.status='SUCCEEDED' AND EXISTS (SELECT 1 FROM h_hmi_bedside_event e " +
+                  "WHERE e.stop_mission_id=m.id AND e.event_type='HMI_PICKUP_TIMEOUT'))) AND m.mission_source IS DISTINCT FROM 'RETURN_HOME' "
                 : "";
         List<Map<String, Object>> missions = db.query(MISSION_SELECT + filter + "ORDER BY m.created_at DESC LIMIT ?", MISSION_ROW, limit);
         missions.forEach(this::enrichBedsideStatus);
@@ -317,7 +313,7 @@ public class MissionApi {
                 "EXISTS (SELECT 1 FROM h_mission_mock_handoff_evidence e WHERE e.mission_id=mr.mission_id " +
                 "AND e.request_code=mr.request_code) AS \"mockHandoffConfirmed\", " +
                 "COALESCE((SELECT o.state FROM t_simrs_outbound_sync o WHERE o.mission_id=mr.mission_id " +
-                "AND o.request_code=mr.request_code ORDER BY o.sequence_no DESC LIMIT 1),'NOT_STARTED') AS \"syncStatus\" " +
+                "AND o.request_code=mr.request_code ORDER BY (o.state='NEEDS_RECONCILIATION') DESC,o.sequence_no DESC LIMIT 1),'NOT_STARTED') AS \"syncStatus\" " +
                 "FROM t_mission_delivery_request mr WHERE mr.mission_id=? ORDER BY mr.request_code", missionId);
         mission.put("requestStatuses", requests);
         if (requests.isEmpty()) return;
@@ -325,16 +321,15 @@ public class MissionApi {
         if (confirmed > 0 && confirmed < requests.size()) mission.put("handoffStatus", "PARTIAL_MOCK_HANDOFF");
         String sync = requests.stream().anyMatch(row -> "NEEDS_RECONCILIATION".equals(row.get("syncStatus"))) ?
                 "NEEDS_RECONCILIATION" : requests.stream().allMatch(row -> "SUCCEEDED".equals(row.get("syncStatus"))) ?
-                "SYNCED_MOCK" : "PENDING_OR_UNKNOWN";
+                (Boolean.TRUE.equals(mission.get("simulated")) ? "SYNCED_MOCK" : "SYNCED") : "PENDING_OR_UNKNOWN";
         mission.put("simrsSynchronizationStatus", sync);
     }
 
-    /** Observation only. No HMI event can promote physical delivery or SIMRS status. */
+    /** A recorded pickup timeout is distinct from navigation and physical handoff. */
     private void enrichBedsideStatus(Map<String, Object> mission) {
-        if (!hmiClinicalEnabled) return;
         List<String> observations = db.queryForList(
                 "SELECT event_type FROM h_hmi_bedside_event WHERE stop_mission_id=? " +
-                        "ORDER BY recorded_at DESC,event_id DESC LIMIT 1", String.class, mission.get("id"));
+                        "AND event_type='HMI_PICKUP_TIMEOUT' LIMIT 1", String.class, mission.get("id"));
         if (!observations.isEmpty() && "HMI_PICKUP_TIMEOUT".equals(observations.get(0)))
             mission.put("bedsideStatus", "PICKUP_UNCONFIRMED");
     }
@@ -344,12 +339,16 @@ public class MissionApi {
         if (realMissions != null) {
             String robotId = realMissions.cancelMission(id, user.getName());
             if (robotId == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Misi tidak ditemukan atau sudah tidak aktif");
-            // Robot mengosongkan antrean lalu pulang ke home base; gagal kirim tidak membatalkan pembatalan di backend.
-            // robotNotified = perintah diterima gateway, bukan bukti robot sudah berhenti.
-            boolean robotNotified = true;
-            try { robotAdapter.executeCommand(UUID.randomUUID(), robotId, "CMD_CANCEL_MISSION", user.getName(), Map.of()); }
-            catch (RuntimeException e) { robotNotified = false; /* robot offline: status misi tetap CANCELLED */ }
-            return Map.of("id", id.toString(), "status", "CANCELLED", "robotNotified", robotNotified);
+            UUID commandId = UUID.randomUUID();
+            String outcome = "UNKNOWN";
+            try {
+                robotAdapter.executeCommand(commandId, robotId, "CMD_CANCEL_MISSION", user.getName(), Map.of());
+                outcome = "QUEUED_UNCONFIRMED";
+            } catch (RuntimeException ignored) {
+                // Persisted UNKNOWN is presented even if transport failed.
+            }
+            return Map.of("id", id.toString(), "status", "UNKNOWN", "reconciliationRequired", true,
+                    "commandId", commandId, "commandOutcome", outcome);
         }
         try {
             return simulator().cancelMission(id, user.getName());

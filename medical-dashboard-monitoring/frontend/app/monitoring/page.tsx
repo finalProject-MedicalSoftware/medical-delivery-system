@@ -151,8 +151,9 @@ export default function MonitoringPage() {
                       {m.handoffStatus && <span className="block text-[10px] txt-sec mt-1">
                         {language === 'id' ? 'Handoff' : 'Handoff'}: {m.handoffStatus}
                       </span>}
+                      {m.status === 'UNKNOWN' && !m.simulated && <p className="text-xs text-amber-700">{translate('Perlu rekonsiliasi. Outcome controller belum terverifikasi.', 'Reconciliation required. Controller outcome is unverified.')}</p>}
                       {m.bedsideStatus === 'PICKUP_UNCONFIRMED' && <span className="block text-[10px] font-semibold text-amber-700 mt-1">
-                        {translate('Timeout bedside dilaporkan HMI; pengambilan obat belum terkonfirmasi.', 'The HMI reported a bedside timeout. Medication pickup is unconfirmed.')}
+                        {translate('Perlu Tindak Lanjut. HMI melaporkan waktu pengambilan obat habis.', 'Follow-up required. The HMI reported a medication pickup timeout.')}
                       </span>}
                       <span className="block text-[10px] txt-sec mt-1">
                         {m.physicalDeliveryConfirmed === false

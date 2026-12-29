@@ -14,7 +14,7 @@ import { PageHeading, RobotArtwork } from '../components/NevoUI';
 import { useLanguage } from '../components/LanguageProvider';
 import { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, ArrowUpLeft, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Square } from 'lucide-react';
 import { useApp } from '../components/AppShell';
-import { countOnlineRobots, applyBootStatus, formatBatteryVoltage, batteryFrameVoltage, GATEWAY_FRAMES, reportedRobotMode, robotLabel } from '../lib/robot-roster';
+import { countOnlineRobots, formatBatteryVoltage, robotLabel } from '../lib/robot-roster';
 import { csrfHeaders } from '../lib/csrf';
 import MappingPanel from './MappingPanel';
 
@@ -27,51 +27,6 @@ const DECEL = [0.75, 0.5, 0.25];
 const TICK_MS = 150;
 // Fraksi dari batas gateway TELEOP_MAX_LINEAR/ANGULAR. Default pelan untuk uji pertama.
 const SPEEDS = { slow: 0.5, normal: 1 } as const;
-
-/** Merge frame TIFA uplink ke roster (mirror trackRoster di lib/ws-relay). */
-function applyFrame(list: RosterEntry[], f: any): RosterEntry[] {
-  const id = f?.data?.robot_id;
-  if (typeof id !== 'string' || !id) return list;
-  // Frame buatan gateway/tablet bukan telemetri robot: jangan membuat robot tampak tersambung.
-  if (GATEWAY_FRAMES.has(f.code) || f.data.source === 'GATEWAY') return list;
-  const old = list.find((x) => x.robot_id === id);
-  const d = f.data || {};
-  const differentSession = Number.isSafeInteger(d.sessionEpoch) && old?.sessionEpoch !== d.sessionEpoch;
-  const previousMode = differentSession ? undefined : old?.mode;
-  const next: RosterEntry = {
-    robot_id: id,
-    lastSeen: Date.now(),
-    status: old?.status || 'UNKNOWN',
-    mode: previousMode,
-    position: old?.position ?? null,
-    batteryVoltage: differentSession ? null : old?.batteryVoltage,
-    sessionEpoch: Number.isSafeInteger(d.sessionEpoch) ? d.sessionEpoch : old?.sessionEpoch,
-    diag: old?.diag,
-    initMessage: old?.initMessage,
-    initSince: old?.initSince,
-  };
-  if (f.code === 'POSITION') next.position = d;
-  if (f.code === 'BATTERY') next.batteryVoltage = batteryFrameVoltage(d);
-  applyBootStatus(next, f.code, d);
-  if (next.diag === 'INITIALIZING' && !next.initSince) next.initSince = Date.now();
-  if (next.diag !== 'INITIALIZING') next.initSince = undefined;
-  if (f.code === 'READY' && next.diag !== 'INITIALIZING' && next.diag !== 'FAILED') next.status = d.status === 'OFFLINE' ? 'OFFLINE' :
-    d.device_authenticated === true ? (d.status || 'UNKNOWN') : d.ready === true ? 'READY_UNVERIFIED' : 'UNKNOWN';
-  if (['MAPPING_STATUS', 'POSITION', 'READY', 'MODE'].includes(f.code)) next.mode = reportedRobotMode(d.mode) ?? previousMode;
-  // Kehadiran dari gateway (mirror trackRoster): idle tetap tersambung; putus = OFFLINE.
-  if (f.code === 'ROBOT_PRESENCE') {
-    if (d.online === false) next.status = 'OFFLINE';
-    else if (next.status === 'UNKNOWN' || next.status === 'OFFLINE') next.status = 'CONNECTED';
-  }
-  // READY hanya dikirim robot saat konek; bila terlewat (mis. dashboard restart), telemetri segar = terhubung.
-  if (next.status === 'UNKNOWN' && f.code !== 'READY' && f.code !== 'ERROR') next.status = 'CONNECTED';
-  if (f.code === 'ERROR' && next.diag !== 'FAILED') next.status = d.status === 'OFFLINE' ? 'OFFLINE' : 'ERROR';
-  if (next.status === 'OFFLINE') {
-    next.mode = undefined;
-    next.batteryVoltage = null;
-  }
-  return [...list.filter((x) => x.robot_id !== id), next].sort((a, b) => a.robot_id.localeCompare(b.robot_id));
-}
 
 /** Vektor unit per tombol keyboard teleop (W/S maju-mundur, A/D putar, Q/E/Z/C serong). */
 const TELEOP_KEYS: Record<string, Vec> = {
@@ -118,8 +73,9 @@ export function RobotControlWorkspace({ mapping = false }: { mapping?: boolean }
       if (item?.type === 'SSE_INIT') { relayConnectedRef.current = item.relayConnected === true; setConnected(relayConnectedRef.current); setMotionAllowed(item.motionAllowed === true); if (!relayConnectedRef.current) setRoster([]); setStreamError(''); }
       else if (item?.type === 'SSE_RELAY') { relayConnectedRef.current = item.connected === true; setConnected(relayConnectedRef.current); setRoster(relayConnectedRef.current && Array.isArray(item.robots) ? item.robots : []); }
       else if (item?.type === 'SSE_ROSTER') { if (relayConnectedRef.current) setRoster(Array.isArray(item.robots) ? item.robots : []); }
-      else if (item?.code && item.data?.robot_id) {
-        if (relayConnectedRef.current) setRoster((cur) => applyFrame(cur, item));
+      else if (item?.type === 'SSE_ROBOT_STATE' && typeof item.robot?.robot_id === 'string') {
+        if (relayConnectedRef.current) setRoster(current =>
+          [...current.filter(robot => robot.robot_id !== item.robot.robot_id), item.robot]);
         frameBus.current?.(item);
       }
       else if (item?.error) setStreamError(item.error);

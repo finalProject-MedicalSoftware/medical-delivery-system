@@ -23,9 +23,18 @@ class SimrsOutboundSyncServiceTest {
     }
 
     @Test
+    void remoteProofNeverTreatsCancellationOrHandoverAsTransitOrTimeout() {
+        assertTrue(SimrsOutboundSyncService.provesStatus("PENDING_INTEGRATION", "ARRIVED_AT_ROOM"));
+        assertTrue(SimrsOutboundSyncService.provesStatus("NOT_COLLECTED", "NOT_COLLECTED"));
+        assertFalse(SimrsOutboundSyncService.provesStatus("IN_TRANSIT", "CANCELLED"));
+        assertFalse(SimrsOutboundSyncService.provesStatus("NOT_COLLECTED", "HANDOVER_CONFIRMED"));
+        assertFalse(SimrsOutboundSyncService.provesStatus("ARRIVED_AT_ROOM", "IN_TRANSIT"));
+    }
+
+    @Test
     void oneMissionTransitionCreatesOneIntentPerRequest() {
         JdbcTemplate db = mock(JdbcTemplate.class);
-        when(db.queryForList(contains("t_mission_delivery_request"), eq(String.class), any(UUID.class)))
+        when(db.queryForList(contains("t_mission_delivery_request"), eq(String.class), any(UUID.class), any(UUID.class), any(UUID.class)))
                 .thenReturn(List.of("REQ-A", "REQ-B"));
         var service = new SimrsOutboundSyncService(db, mock(SimrsClientService.class),
                 mock(PlatformTransactionManager.class));
